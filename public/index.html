@@ -62,6 +62,11 @@
     }
     .server-btn:hover { background: #222; color: #ccc; }
     .server-btn.active { background: #e50914; border-color: #e50914; color: #fff; }
+    .server-btn.grade-excellent { border-color: #1d8753; color: #79e0ab; }
+    .server-btn.grade-good { border-color: #536f2d; color: #c5df75; }
+    .server-btn.grade-medium { border-color: #71602c; color: #e0c271; }
+    .server-btn.grade-bad { border-color: #693c3c; color: #d88989; }
+    .server-btn.active { color: #fff; }
     .server-btn.dead { opacity: 0.4; text-decoration: line-through; }
 
     .player-content { flex: 1; position: relative; background: #000; }
@@ -290,8 +295,12 @@ function playStream(stream, idx, auto = false) {
   const btn = document.querySelector(`.server-btn[data-idx="${idx}"]`);
   if (btn) btn.classList.add('active');
 
-  // on failure (or no playback within 15s), move on to the next server
+  // Give 4K and slow HLS playlists a little longer to start before falling through.
   let failed = false;
+  const playerContext = {
+    provider: stream.providerName || stream.provider || 'Unknown',
+    quality: stream.quality || 'unknown',
+  };
   const fail = () => {
     if (failed || token !== playToken) return;
     failed = true;
@@ -313,24 +322,41 @@ function playStream(stream, idx, auto = false) {
         const fresh = (data.streams || []).filter(s => !known.has(s.url));
         if (!fresh.length) { status.textContent = 'all servers failed'; return; }
         renderServerBar([...currentStreams, ...fresh]);
-        playStream(currentStreams[next], next, true);
+        const nextIndex = currentStreams.findIndex(candidate => !candidate.dead);
+        if (nextIndex >= 0) playStream(currentStreams[nextIndex], nextIndex, true);
+        else status.textContent = 'all servers failed';
       }).catch(() => { status.textContent = 'all servers failed'; });
     } else {
       status.textContent = 'stream error — try another server';
     }
   };
-  const stall = setTimeout(fail, 15000);
+  const stall = setTimeout(fail, 30000);
   video.addEventListener('playing', () => { clearTimeout(stall); status.textContent = ''; }, { once: true });
-  video.addEventListener('error', fail, { once: true });
+  video.addEventListener('error', () => {
+    console.warn('[player] media element error', { ...playerContext, code: video.error?.code });
+    fail();
+  }, { once: true });
 
   if (stream.type === 'hls') {
     const src = proxyUrl(stream);
     if (Hls.isSupported()) {
+      // Keep the adaptive master playlist instead of pinning one 4K variant; HLS.js
+      // can choose a lower rendition if playback or bandwidth requires it.
       const hls = new Hls();
       hls.loadSource(src);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
-      hls.on(Hls.Events.ERROR, (_e, data) => { if (data.fatal) fail(); });
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return;
+        // Avoid logging playback URLs because provider links can contain signed tokens.
+        console.warn('[player] fatal HLS error', {
+          ...playerContext,
+          type: data.type,
+          details: data.details,
+          responseCode: data.response?.code,
+        });
+        fail();
+      });
       video._hls = hls;
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = src;
@@ -343,31 +369,49 @@ function playStream(stream, idx, auto = false) {
   status.textContent = 'loading...';
 }
 
-function qualityNum(s) {
-  return parseInt(s.quality) || 0;
+function streamMetrics(s) {
+  const parts = [];
+  const mbps = Number(s.bandwidthMbps) || Number(s.verifiedBandwidth || s.averageBandwidth || s.bandwidth) / 1000000;
+  const bytes = Number(s.contentLength || s.estimatedSizeBytes);
+  if (Number.isFinite(mbps) && mbps > 0) parts.push(`${mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`);
+  if (Number.isFinite(bytes) && bytes > 0) {
+    parts.push(`${s.estimatedSizeBytes ? '~' : ''}${(bytes / (1024 ** 3)).toFixed(1)} GB`);
+  }
+  return parts;
 }
 
 function renderServerBar(streams) {
   const bar = document.getElementById('serverBar');
-  const best = new Map();
-
-  // One button per server, keeping its highest quality; unlabeled mirrors stay separate
-  for (const s of streams) {
-    const key = s.providerName + ':' + s.type + (s.quality ? '' : ':' + s.url);
-    const cur = best.get(key);
-    if (!cur || qualityNum(s) > qualityNum(cur)) best.set(key, s);
+  const uniqueByUrl = new Map();
+  for (const stream of streams) {
+    const key = stream.url || `${stream.providerName}:${stream.quality}:${stream.type}`;
+    const current = uniqueByUrl.get(key);
+    if (!current || Number(stream.rankScore || 0) > Number(current.rankScore || 0)) uniqueByUrl.set(key, stream);
   }
-  const unique = [...best.values()];
-  const count = {};
-  for (const s of unique) {
-    count[s.providerName] = (count[s.providerName] || 0) + 1;
-    s.label = s.providerName + (count[s.providerName] > 1 ? ' ' + count[s.providerName] : '');
-  }
-
+  const unique = [...uniqueByUrl.values()].sort((a, b) => Number(b.rankScore || 0) - Number(a.rankScore || 0));
   currentStreams = unique;
-  bar.innerHTML = unique.map((s, i) =>
-    `<button class="server-btn${i === 0 ? ' active' : ''}${s.dead ? ' dead' : ''}" data-idx="${i}" onclick="playStream(currentStreams[${i}], ${i})">${s.label}${s.quality ? ' ' + s.quality : ''}</button>`
-  ).join('');
+  bar.replaceChildren();
+
+  unique.forEach((s, i) => {
+    const btn = document.createElement('button');
+    const grade = String(s.qualityGrade || 'Medium').toLowerCase();
+    const health = String(s.availabilityStatus || 'Unverified');
+    btn.className = `server-btn grade-${grade}${i === 0 ? ' active' : ''}${s.dead ? ' dead' : ''}`;
+    btn.dataset.idx = String(i);
+    btn.textContent = [
+      s.providerName || s.provider || 'Server',
+      s.qualityGrade || 'Medium',
+      s.quality || 'Quality unknown',
+      ...streamMetrics(s),
+      s.type === 'hls' ? 'HLS' : s.type === 'file' ? 'FILE' : 'STREAM',
+      health,
+    ].filter(Boolean).join(' · ');
+    btn.title = health === 'Verified'
+      ? 'Verified by checking the playlist/file and an initial media segment; playback can still fail later.'
+      : `Playback has not been fully confirmed (${health}).`;
+    btn.addEventListener('click', () => playStream(currentStreams[i], i));
+    bar.appendChild(btn);
+  });
 }
 
 async function watchContent(id, type, title, season, episode) {

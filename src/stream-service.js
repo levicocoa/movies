@@ -13,8 +13,12 @@ export async function scrapeStreams(type, tmdbId, season, episode) {
   if (hit && Date.now() - hit.at < CACHE_TTL) return hit.streams;
 
   const store = (streams) => {
-    if (!streams.length) return;
+    if (!Array.isArray(streams)) return;
     cache.delete(key);
+    // Do not cache partial entries still being probed, and clear them if the completed
+    // pass found no viable sources. Otherwise an early Checking list could survive after
+    // its mirrors were subsequently confirmed dead.
+    if (!streams.length || streams.some((stream) => stream.availabilityStatus === "Checking")) return;
     cache.set(key, { at: Date.now(), streams });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   };

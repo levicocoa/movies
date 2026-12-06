@@ -1,5 +1,6 @@
 import vm from "node:vm";
 import { Window } from "happy-dom";
+import { qualityLabel } from "./quality.js";
 
 // vidfast.vc, vidcore.io (vidcore.net redirects here) and vidup.to run the same
 // VidFast player. The server list and stream URLs come from POST
@@ -508,21 +509,6 @@ async function runPlayer(base, path) {
   }
 }
 
-// Some servers hand back URLs that 500/403; keep only playlists that actually load.
-async function alive(s) {
-  try {
-    const r = await fetch(s.url, {
-      headers: { "User-Agent": UA, ...(s.headers || {}), ...(s.type === "file" ? { Range: "bytes=0-1023" } : {}) },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (s.type === "hls") return r.ok && (await r.text()).trimStart().startsWith("#EXTM3U");
-    r.body?.cancel();
-    return r.ok;
-  } catch {
-    return false;
-  }
-}
-
 // After a 429 the site is skipped for a while: retrying only extends the ban, and the
 // caller's fallback chain moves on to the next white-label domain immediately.
 const RATE_LIMIT_COOLDOWN = 60 * 1000;
@@ -542,19 +528,27 @@ export async function vidfastFamilyExtract({ base, id, name }, type, tmdbId, sea
     for (const { name: server, description, obj } of found) {
       if (seen.has(obj.url)) continue;
       seen.add(obj.url);
-      const isFile = obj.mp4 === true || /\.mp4(\?|$)/i.test(obj.url);
+      const mime = String(obj.mimeType || obj.mime || obj.contentType || "").toLowerCase();
+      const isHls = obj.type === "hls" || /mpegurl|\.m3u8(?:$|\?)/i.test(`${mime} ${obj.url}`);
+      const isFile =
+        !isHls &&
+        (obj.mp4 === true || obj.type === "file" || /^video\//.test(mime) || /\.(?:mp4|mkv|webm|mov|m4v)(?:$|\?)/i.test(obj.url));
       const s = {
         url: obj.url,
         type: isFile ? "file" : "hls",
         provider: id,
         providerName: `${name} ${server}`,
       };
-      if (/4k/i.test(description || "")) s.quality = "2160p";
+      const quality = qualityLabel(description || obj.quality || obj.resolution);
+      if (quality || /4k|uhd/i.test(description || "")) s.quality = quality || "2160p";
+      if (obj.codec || obj.codecName) s.codec = obj.codec || obj.codecName;
+      if (Number(obj.duration || obj.durationSeconds) > 0) s.durationSeconds = Number(obj.duration || obj.durationSeconds);
       if (!obj.noReferrer) s.headers = { Referer: origin + "/", Origin: origin };
       streams.push(s);
     }
-    const ok = await Promise.all(streams.map(alive));
-    return streams.filter((_, i) => ok[i]);
+    // The shared provider probe in providers.js checks media segments and records a
+    // playability status once, avoiding the old playlist-only double probe.
+    return streams;
   } catch (e) {
     console.log(`[${id}] error:`, e.message);
     return [];

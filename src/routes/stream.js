@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, childUrl, upstreamHeaders } from "../providers.js";
+import { PROVIDERS, upstreamHeaders } from "../providers.js";
 import { listPstream } from "../pstream.js";
 import { scrapeStreams } from "../stream-service.js";
+import { rankStreams } from "../stremio-streams.js";
+import { rewriteHlsPlaylist } from "../hls-proxy.js";
 
 const router = Router();
 
@@ -56,7 +58,8 @@ router.get("/tv/:id/season/:season", async (req, res) => {
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {
   try {
-    res.json({ streams: await scrapeStreams("movie", req.params.tmdbId) });
+    const streams = await scrapeStreams("movie", req.params.tmdbId);
+    res.json({ streams: await rankStreams(streams) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -65,7 +68,8 @@ router.get("/stream/movie/:tmdbId", async (req, res) => {
 router.get("/stream/tv/:tmdbId/:season/:episode", async (req, res) => {
   const { tmdbId, season, episode } = req.params;
   try {
-    res.json({ streams: await scrapeStreams("tv", tmdbId, season, episode) });
+    const streams = await scrapeStreams("tv", tmdbId, season, episode);
+    res.json({ streams: await rankStreams(streams) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -127,15 +131,13 @@ router.get("/proxy", async (req, res) => {
     if (isPlaylist) {
       const chunks = first.value ? [first.value] : [];
       for (let c = await reader.read(); !c.done; c = await reader.read()) chunks.push(c.value);
-      let text = new TextDecoder().decode(Buffer.concat(chunks));
-      const hostToken = new URL(url).searchParams.get("token");
-      const hq = req.query.headers ? `&headers=${encodeURIComponent(req.query.headers)}` : "";
-      const wrap = (ref) =>
-        `/api/proxy?url=${encodeURIComponent(childUrl(ref, r.url || url, hostToken))}${hq}`;
-      text = text
-        .replace(/^(?!#)(\S+)$/gm, (line) => wrap(line))
-        .replace(/URI="([^"]+)"/g, (_m, ref) => `URI="${wrap(ref)}"`);
+      const text = rewriteHlsPlaylist(
+        new TextDecoder().decode(Buffer.concat(chunks)),
+        r.url || url,
+        typeof req.query.headers === "string" ? req.query.headers : "",
+      );
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+      res.setHeader("Cache-Control", "no-store");
       return res.send(text);
     }
 

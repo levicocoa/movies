@@ -11,30 +11,42 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-describe("Titan OS stream filtering and ranking", () => {
-  test("filters low-resolution and CAM/TS/Screener sources", () => {
+describe("stream grading and ranking", () => {
+  test("keeps more source types and grades low-quality/release labels instead of hiding them", async () => {
     for (const quality of ["480p", "360p", "CAM", "HD-TS", "Screener"]) {
-      expect(isCompatibleStream({ quality, type: "hls" })).toBe(false);
+      expect(isCompatibleStream({ quality, type: "hls" })).toBe(true);
     }
     expect(isCompatibleStream({ quality: "720p WEB-DL", type: "hls" })).toBe(true);
+
+    const ranked = await prepareStremioStreams([
+      { url: "https://media.example/cam.m3u8", type: "hls", quality: "1080p CAM" },
+      { url: "https://media.example/clean.m3u8", type: "hls", quality: "1080p", bandwidth: 8_000_000 },
+    ]);
+    expect(ranked).toHaveLength(2);
+    expect(ranked[0].qualityGrade).toBe("Good");
+    expect(ranked[1].qualityGrade).toBe("Bad");
   });
 
-  test("drops Dolby Vision without an HDR10 fallback, but keeps compatible fallback", () => {
+  test("keeps the Titan OS Dolby Vision rule unless an HDR10-compatible fallback is present", () => {
     expect(isCompatibleStream({ quality: "2160p DoVi", type: "hls" })).toBe(false);
     expect(isCompatibleStream({ quality: "2160p DV", hdr10Fallback: true, type: "hls" })).toBe(true);
     expect(isCompatibleStream({ quality: "2160p DV HDR10", type: "hls" })).toBe(true);
     expect(isCompatibleStream({ codecName: "dvh1.08.06", quality: "2160p", type: "hls" })).toBe(true);
   });
 
-  test("ranks 4K HDR10 above 1080p and prefers higher-bitrate HLS at equal resolution", () => {
-    const fourK = { quality: "2160p", hdr: "HDR10", type: "hls" };
+  test("ranks 4K, higher bitrate, availability and VidFast ties sensibly", () => {
+    const fourK = { quality: "2160p", type: "hls", bandwidth: 15_000_000, availabilityStatus: "Verified" };
     const highBitrate1080 = { quality: "1080p", bandwidth: 12_000_000, type: "hls" };
     const lowBitrate1080 = { quality: "1080p", bandwidth: 4_000_000, type: "hls" };
+    const vidfast = { providerName: "VidFast Mirror A", quality: "1080p", bandwidth: 8_000_000, type: "hls" };
+    const other = { providerName: "Other Mirror", quality: "1080p", bandwidth: 8_000_000, type: "hls" };
+
     expect(compareStreamQuality(fourK, highBitrate1080)).toBeLessThan(0);
     expect(compareStreamQuality(highBitrate1080, lowBitrate1080)).toBeLessThan(0);
+    expect(compareStreamQuality(vidfast, other)).toBeLessThan(0);
   });
 
-  test("uses HEAD content lengths, removes tiny fake-4K files, and caps results at eight", async () => {
+  test("uses HEAD content lengths, retains small 4K candidates as Bad, and returns up to 32 results", async () => {
     globalThis.fetch = async (url, init) => {
       expect(init.method).toBe("HEAD");
       const path = new URL(url).pathname;
@@ -44,7 +56,7 @@ describe("Titan OS stream filtering and ranking", () => {
 
     const streams = [
       { url: "https://media.example/tiny.mp4", type: "file", quality: "4K HDR10", providerName: "Tiny UHD" },
-      ...Array.from({ length: 10 }, (_, i) => ({
+      ...Array.from({ length: 40 }, (_, i) => ({
         url: `https://media.example/1080-${i}.mp4`,
         type: "file",
         quality: "1080p",
@@ -53,8 +65,8 @@ describe("Titan OS stream filtering and ranking", () => {
     ];
 
     const result = await prepareStremioStreams(streams);
-    expect(result).toHaveLength(8);
-    expect(result.every((stream) => stream.url.includes("1080-"))).toBe(true);
+    expect(result).toHaveLength(32);
     expect(result[0].contentLength).toBe(800 * 1024 * 1024);
+    expect(result.every((stream) => stream.url.includes("1080-"))).toBe(true);
   });
 });
