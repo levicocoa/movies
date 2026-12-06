@@ -13,6 +13,7 @@ import { vidprimeExtract } from "./vidprime.js";
 import { hexaExtract } from "./hexa.js";
 import { xpassExtract } from "./xpass.js";
 import { autoembedExtract } from "./autoembed.js";
+import { hlsPlaylistInfo } from "./quality.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -171,11 +172,12 @@ async function vidsrcExtract(type, tmdbId, season, episode) {
 }
 
 // a single slow provider must not hold up the response
-const PROVIDER_TIMEOUT = 15000;
-// once something is found, wait this much longer for the rest
-const GRACE_AFTER_FIRST = 6000;
-const HARD_DEADLINE = 18000;
-const CHECK_TIMEOUT = 6000;
+const PROVIDER_TIMEOUT = 8000;
+// Keep the source search open for most of the request budget after the first result,
+// so slower providers can return better resolutions without making Stremio wait forever.
+const GRACE_AFTER_FIRST = 7000;
+const HARD_DEADLINE = 8000;
+const CHECK_TIMEOUT = 5000;
 // smaller than any real media segment; dead hosts often swap segments for 1x1 PNGs
 const MIN_SEGMENT_BYTES = 1024;
 
@@ -277,6 +279,10 @@ async function isAlive(stream) {
       const r = await get(url);
       const text = r.ok ? await r.text() : "";
       if (!text.trimStart().startsWith("#EXTM3U")) return false;
+      const playlistInfo = hlsPlaylistInfo(text);
+      if (playlistInfo.quality) stream.quality = playlistInfo.quality;
+      if (playlistInfo.bandwidth) stream.bandwidth = playlistInfo.bandwidth;
+      if (playlistInfo.metadata) stream.hlsMetadata = playlistInfo.metadata;
       const ref = text
         .split("\n")
         .map((l) => l.trim())
@@ -322,7 +328,10 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
 
   await new Promise((resolve) => {
     let grace = null;
-    const hard = setTimeout(resolve, HARD_DEADLINE);
+    const hard = setTimeout(() => {
+      clearTimeout(grace);
+      resolve();
+    }, HARD_DEADLINE);
     const done = () => {
       clearTimeout(hard);
       clearTimeout(grace);

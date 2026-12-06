@@ -1,6 +1,12 @@
 import sdk from "stremio-addon-sdk";
 import { scrapeStreams } from "./stream-service.js";
 import { tmdb } from "./tmdb.js";
+import { streamQualityLabel } from "./quality.js";
+import {
+  hasHdr10Fallback,
+  isDolbyVisionStream,
+  prepareStremioStreams,
+} from "./stremio-streams.js";
 
 const { addonBuilder, getRouter } = sdk;
 
@@ -78,6 +84,21 @@ function getPublicBaseUrl() {
   return url.origin;
 }
 
+function streamMetricLabel(stream) {
+  const bandwidth = Number(stream.bandwidth);
+  if (stream.type === "hls" && Number.isFinite(bandwidth) && bandwidth > 0) {
+    const mbps = bandwidth / 1_000_000;
+    return `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
+  }
+
+  const size = Number(stream.contentLength);
+  if (Number.isFinite(size) && size > 0) {
+    const gb = size / (1024 ** 3);
+    return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(size / (1024 ** 2))} MB`;
+  }
+  return null;
+}
+
 function asStremioStream(stream, baseUrl) {
   try {
     const sourceUrl = new URL(stream.url);
@@ -90,10 +111,17 @@ function asStremioStream(stream, baseUrl) {
     }
 
     const provider = stream.providerName || stream.provider || "Movies";
+    const quality = streamQualityLabel(stream) || "Quality unknown";
+    const hdr = isDolbyVisionStream(stream)
+      ? "DV (HDR10 fallback)"
+      : hasHdr10Fallback(stream)
+        ? "HDR10"
+        : null;
+    const metric = streamMetricLabel(stream);
     const kind = stream.type === "hls" ? "HLS" : stream.type === "file" ? "FILE" : "STREAM";
     return {
       name: String(provider),
-      title: [stream.quality, kind].filter(Boolean).join(" · "),
+      title: [quality, hdr, metric, kind].filter(Boolean).join(" · "),
       url: proxyUrl.href,
     };
   } catch {
@@ -117,8 +145,11 @@ builder.defineStreamHandler(async ({ type, id }) => {
       parsed.episode,
     );
     const baseUrl = getPublicBaseUrl();
+    const orderedStreams = (await prepareStremioStreams(streams))
+      .map((stream) => asStremioStream(stream, baseUrl))
+      .filter(Boolean);
     return {
-      streams: streams.map((stream) => asStremioStream(stream, baseUrl)).filter(Boolean),
+      streams: orderedStreams,
       // Provider URLs can expire; don't let Stremio cache these for long.
       cacheMaxAge: 0,
     };
