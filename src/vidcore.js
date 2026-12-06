@@ -539,8 +539,9 @@ export async function vidfastFamilyExtract({ base, id, name }, type, tmdbId, sea
         provider: id,
         providerName: `${name} ${server}`,
       };
-      const quality = qualityLabel(description || obj.quality || obj.resolution);
-      if (quality || /4k|uhd/i.test(description || "")) s.quality = quality || "2160p";
+      // Prefer an explicit stream value when the server description itself is generic.
+      const quality = qualityLabel(description) || qualityLabel(obj.quality) || qualityLabel(obj.resolution);
+      if (quality) s.quality = quality;
       if (obj.codec || obj.codecName) s.codec = obj.codec || obj.codecName;
       if (Number(obj.duration || obj.durationSeconds) > 0) s.durationSeconds = Number(obj.duration || obj.durationSeconds);
       if (!obj.noReferrer) s.headers = { Referer: origin + "/", Origin: origin };

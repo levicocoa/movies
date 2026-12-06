@@ -117,7 +117,12 @@ export async function vidlinkExtract(type, tmdbId, season, episode) {
     const stream = (await r.json())?.stream;
     if (!stream) return [];
 
-    const base = { provider: "vidlink", providerName: "VidLink" };
+    const streamCodec = stream.codec || stream.codecName || stream.videoCodec;
+    const base = {
+      provider: "vidlink",
+      providerName: "VidLink",
+      ...(streamCodec ? { codec: streamCodec } : {}),
+    };
     // The MovieBox CDN (*.hakunaymatata.com) answers 428 to browser UAs and 429 whenever a
     // Referer header is present at all, so the proxy must send a non-browser UA and no Referer
     // (null = "don't send"). Most of its files are HEVC, which only plays where the browser decodes h265.
@@ -135,13 +140,17 @@ export async function vidlinkExtract(type, tmdbId, season, episode) {
       return Object.entries(stream.qualities)
         .filter(([, q]) => q?.url)
         .sort(([a], [b]) => (parseInt(b) || 0) - (parseInt(a) || 0))
-        .map(([q, v]) => ({
-          ...base,
-          url: v.url,
-          type: "file",
-          quality: /^\d+$/.test(q) ? `${q}p` : q,
-          ...withHeaders(v.url, { ...stream.headers, ...v.headers }, v.codecName),
-        }));
+        .map(([q, v]) => {
+          const codec = v.codecName || v.codec || v.videoCodec || streamCodec;
+          return {
+            ...base,
+            url: v.url,
+            type: "file",
+            quality: /^\d+$/.test(q) ? `${q}p` : q,
+            ...(codec ? { codec } : {}),
+            ...withHeaders(v.url, { ...stream.headers, ...v.headers }, codec),
+          };
+        });
     }
     return [];
   } catch (e) {
