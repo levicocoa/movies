@@ -272,6 +272,12 @@ function closeDetail() {
 
 function cleanupPlayer() {
   const video = document.getElementById('videoPlayer');
+  if (video._measureVideoDimensions) {
+    video.removeEventListener('loadeddata', video._measureVideoDimensions);
+    video.removeEventListener('playing', video._measureVideoDimensions);
+    video.removeEventListener('resize', video._measureVideoDimensions);
+    video._measureVideoDimensions = null;
+  }
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -363,7 +369,12 @@ function playStream(stream, idx, auto = false) {
     provider: stream.providerName || stream.provider || 'Unknown',
     quality: stream.qualityDisplay || stream.quality || 'unknown',
   };
-  const fail = () => {
+  const failureReason = () => {
+    if (video.error?.code === 3) return 'the device could not decode this source';
+    if (video.error?.code === 4) return 'the source format or codec is unsupported';
+    return null;
+  };
+  const fail = (reasonOverride = null) => {
     if (failed || token !== playToken) return;
     failed = true;
     clearTimeout(stall);
@@ -373,11 +384,10 @@ function playStream(stream, idx, auto = false) {
     const next = nextAfterCurrent >= 0
       ? nextAfterCurrent
       : currentStreams.findIndex((candidate, i) => i !== idx && !candidate.dead);
+    const reason = reasonOverride || failureReason();
     if (auto && next >= 0) {
-      const errorCode = video.error?.code;
-      const reason = errorCode === 4 ? ' (unsupported format or codec)' : '';
-      status.textContent = `${stream.providerName} failed${reason} — trying next server...`;
       playStream(currentStreams[next], next, true);
+      status.textContent = `${stream.providerName || 'This source'} failed${reason ? ` — ${reason}` : ''}; trying another source...`;
     } else if (auto && !refetched) {
       // slower providers finish after the first response; pick them up
       refetched = true;
@@ -394,26 +404,80 @@ function playStream(stream, idx, auto = false) {
         else status.textContent = 'all servers failed';
       }).catch(() => { status.textContent = 'all servers failed'; });
     } else {
-      status.textContent = 'stream error — try another server';
+      status.textContent = reason
+        ? `${reason[0].toUpperCase()}${reason.slice(1)}. Try another server.`
+        : 'stream error — try another server';
     }
   };
   const stall = setTimeout(fail, 30000);
+  const requestPlayback = () => {
+    try {
+      const request = video.play();
+      request?.catch((error) => {
+        if (token !== playToken) return;
+        if (error?.name === 'NotAllowedError') {
+          clearTimeout(stall);
+          status.textContent = 'Autoplay was blocked — tap play on the video to continue.';
+          return;
+        }
+        if (error?.name === 'NotSupportedError') {
+          fail('the source format or codec is unsupported');
+          return;
+        }
+        console.warn('[player] playback request rejected', { ...playerContext, name: error?.name });
+      });
+    } catch (error) {
+      if (error?.name === 'NotSupportedError') fail('the source format or codec is unsupported');
+      else console.warn('[player] playback request failed', { ...playerContext, name: error?.name });
+    }
+  };
   video.addEventListener('playing', () => { clearTimeout(stall); status.textContent = ''; }, { once: true });
   video.addEventListener('error', () => {
     console.warn('[player] media element error', { ...playerContext, code: video.error?.code });
     fail();
   }, { once: true });
+  const recordMeasuredDimensions = () => {
+    if (token !== playToken) return;
+    const width = Math.round(Number(video.videoWidth) || 0);
+    const height = Math.round(Number(video.videoHeight) || 0);
+    if (!width || !height) return;
 
+    const measuredQuality = `${height}p`;
+    stream.measuredQuality = measuredQuality;
+    stream.measuredDimensions = { width, height };
+    playerContext.quality = `${measuredQuality} measured`;
+    if (!btn) return;
+
+    btn.dataset.baseText ||= btn.textContent;
+    btn.dataset.baseTitle ||= btn.title;
+    btn.dataset.measuredQuality = measuredQuality;
+    btn.textContent = `${btn.dataset.baseText} · measured ${measuredQuality} (${width}×${height})`;
+    btn.title = `${btn.dataset.baseTitle}\nMeasured playback dimensions: ${width}×${height} pixels.`;
+  };
+  video._measureVideoDimensions = recordMeasuredDimensions;
+  // loadeddata/playing indicate the browser has decoded a frame; resize catches later HLS renditions.
+  video.addEventListener('loadeddata', recordMeasuredDimensions);
+  video.addEventListener('playing', recordMeasuredDimensions);
+  video.addEventListener('resize', recordMeasuredDimensions);
+
+  status.textContent = 'loading...';
   if (stream.type === 'hls') {
     const src = proxyUrl(stream);
     const HlsLib = window.Hls;
-    if (HlsLib?.isSupported()) {
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl')
+      || video.canPlayType('application/x-mpegURL');
+    // Prefer the platform's native HLS player when available (notably iOS Safari);
+    // use hls.js elsewhere so browser-native codec handling gets first chance.
+    if (nativeHls) {
+      video.src = src;
+      requestPlayback();
+    } else if (HlsLib?.isSupported?.()) {
       // Keep the adaptive master playlist instead of pinning one 4K variant; HLS.js
       // can choose a lower rendition if playback or bandwidth requires it.
       const hls = new HlsLib();
       hls.loadSource(src);
       hls.attachMedia(video);
-      hls.on(HlsLib.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+      hls.on(HlsLib.Events.MANIFEST_PARSED, requestPlayback);
       hls.on(HlsLib.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         // Avoid logging playback URLs because provider links can contain signed tokens.
@@ -426,9 +490,6 @@ function playStream(stream, idx, auto = false) {
         fail();
       });
       video._hls = hls;
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = src;
-      video.play().catch(() => {});
     } else {
       status.textContent = 'HLS is not supported by this browser; trying another source...';
       fail();
@@ -436,9 +497,8 @@ function playStream(stream, idx, auto = false) {
     }
   } else {
     video.src = proxyUrl(stream);
-    video.play().catch(() => {});
+    requestPlayback();
   }
-  status.textContent = 'loading...';
 }
 
 function streamMetrics(s) {

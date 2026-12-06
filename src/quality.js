@@ -102,8 +102,31 @@ export function streamQualityLabel(stream) {
 
 const MISSING_QUALITY = /^(?:unknown|n\/?a|none|not reported|quality unknown|resolution unknown)$/i;
 
+function advertisedHlsHeight(stream) {
+  const variants = Array.isArray(stream?.hlsVariants) ? stream.hlsVariants : [];
+  return Math.max(
+    0,
+    qualityHeight(stream?.quality),
+    qualityHeight(stream?.resolution),
+    qualityHeight(stream?.hlsMetadata),
+    ...variants.map((variant) => {
+      const labelHeight = qualityHeight(variant?.quality || variant?.resolution);
+      const numericHeight = Number(variant?.height);
+      return labelHeight || (isPlausibleVideoHeight(numericHeight) ? numericHeight : 0);
+    }),
+  );
+}
+
 /** User-facing fallback that does not pretend a missing resolution was measured. */
 export function streamQualityDisplay(stream) {
+  if (stream?.type === "hls") {
+    const verifiedHeight = qualityHeight(stream?.verifiedQuality);
+    const advertisedHeight = advertisedHlsHeight(stream);
+    if (verifiedHeight && advertisedHeight > verifiedHeight) {
+      return `${advertisedHeight}p advertised · ${verifiedHeight}p probe-verified`;
+    }
+  }
+
   const resolution = streamQualityLabel(stream);
   if (resolution) return resolution;
 

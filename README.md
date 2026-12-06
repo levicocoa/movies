@@ -7,10 +7,10 @@ A lightweight self-hosted movie streaming API with a web UI and a stream-only [S
 
 ## Source discovery and playback
 
-- Providers are searched concurrently. The VidFast family is tried first (VidFast, then VidCore/VidUp as fallback front doors); all returned sources are ranked by measured quality, availability, and provider preference rather than relying only on provider order.
+- Providers are searched concurrently. The VidFast family is tried first (VidFast, then VidCore/VidUp as fallback front doors); returned sources are ranked by available quality metadata, availability, and provider preference rather than relying only on provider order.
 - HLS checks inspect master playlists and probe high-quality variants first, trying another variant when the advertised one is definitely dead. The proxy rewrites child playlists, segments, keys, and initialization maps, preserving same-host signed query parameters and provider headers.
 - Clearly dead sources are removed. Sources with missing metadata or transient probe failures remain available and are marked **Unverified**.
-- Results are labeled **Excellent**, **Good**, **Medium**, or **Bad** using available resolution, HLS bitrate, and direct-file size. Resolution, Mbps, and GB are shown when available. These are estimates, not a guarantee of visual quality.
+- Results are labeled **Excellent**, **Good**, **Medium**, or **Bad** using available resolution, HLS bitrate, and direct-file size. HLS labels distinguish a higher advertised master-playlist resolution from the highest variant that passed the playlist/segment probe. After playback starts, the web player reads the actual decoded frame dimensions from the video element and tracks adaptive HLS rendition changes; Stremio can only show the server-side advertised/verified metadata. These checks report dimensions, not perceptual quality; an upscale can still be labeled 2160p.
 - Low-resolution and CAM/TS-labeled sources are retained but ranked lower. Small files labeled 4K are also retained and penalized rather than silently discarded.
 - The web player automatically tries the next ranked source after a playback error or startup timeout. Stremio receives up to 32 ranked streams.
 - The Titan OS Dolby Vision compatibility rule remains: Dolby Vision streams without an HDR10-compatible fallback are excluded.
@@ -28,7 +28,7 @@ bun install
 bun start
 ```
 
-The service listens on port `3000` by default and binds to `0.0.0.0`. Set `PORT` to change the port. For deployments, set `PUBLIC_URL` to the public origin (for example, `https://movies.example.com`) so Stremio playback URLs point back to this service. Railway's `RAILWAY_PUBLIC_DOMAIN` is detected automatically.
+The service listens on port `3000` by default and binds to `0.0.0.0`. Set `PORT` to change the port. For deployments, set `PUBLIC_URL` to the public origin (for example, `https://movies.example.com`) so Stremio playback URLs point back to this service. Railway's `RAILWAY_PUBLIC_DOMAIN` is detected automatically. Railway can build the included Dockerfile directly; it honors the assigned `PORT`, runs as the non-root `bun` user, and has a container health check for `/healthz`. If configuring Railway's own health check, use `/healthz`. The app's stream cache is in memory and does not need a persistent volume.
 
 To use the hardened container configuration:
 
