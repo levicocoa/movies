@@ -8,6 +8,7 @@ import {
   qualityLabel,
   sortStreamsByQuality,
   streamQualityDisplay,
+  streamQualityHeight,
   streamQualityLabel,
 } from "../src/quality.js";
 
@@ -69,6 +70,18 @@ describe("stream quality labels and estimates", () => {
       { providerName: "Full HD source", quality: "1080p" },
     ];
     expect(sortStreamsByQuality(streams)).toEqual([streams[2], streams[3], streams[0], streams[1]]);
+  });
+
+  test("distinguishes advertised HLS resolution from the highest verified rendition", () => {
+    const stream = {
+      type: "hls",
+      quality: "2160p",
+      verifiedQuality: "1080p",
+      hlsVariants: [{ height: 2160, quality: "2160p" }, { height: 1080, quality: "1080p" }],
+      workingHlsVariants: [{ height: 1080, quality: "1080p" }],
+    };
+    expect(streamQualityHeight(stream)).toBe(1080);
+    expect(streamQualityDisplay(stream)).toBe("2160p advertised · 1080p probe-verified");
   });
 
   test("leaves unreported resolution unknown while keeping its grade neutral", () => {
