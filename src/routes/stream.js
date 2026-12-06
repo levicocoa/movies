@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
-import { listPstream, pstreamTasks } from "../pstream.js";
+import { PROVIDERS, childUrl, upstreamHeaders } from "../providers.js";
+import { listPstream } from "../pstream.js";
+import { scrapeStreams } from "../stream-service.js";
 
 const router = Router();
 
@@ -53,31 +54,9 @@ router.get("/tv/:id/season/:season", async (req, res) => {
   res.json(await tmdb(`/tv/${req.params.id}/season/${req.params.season}`));
 });
 
-// short-lived cache: repeat plays are instant and we hit rate-limited sites less
-const CACHE_TTL = 20 * 60 * 1000;
-const CACHE_MAX = 200;
-const cache = new Map();
-
-async function scrape(type, tmdbId, season, episode) {
-  const key = [type, tmdbId, season, episode].join(":");
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.streams;
-
-  const store = (streams) => {
-    if (!streams.length) return;
-    cache.delete(key);
-    cache.set(key, { at: Date.now(), streams });
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  };
-  const tasks = [...PROVIDERS, ...pstreamTasks(type)];
-  const streams = await scrapeAll(type, tmdbId, season, episode, tasks, store);
-  store(streams);
-  return streams;
-}
-
 router.get("/stream/movie/:tmdbId", async (req, res) => {
   try {
-    res.json({ streams: await scrape("movie", req.params.tmdbId) });
+    res.json({ streams: await scrapeStreams("movie", req.params.tmdbId) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -86,7 +65,7 @@ router.get("/stream/movie/:tmdbId", async (req, res) => {
 router.get("/stream/tv/:tmdbId/:season/:episode", async (req, res) => {
   const { tmdbId, season, episode } = req.params;
   try {
-    res.json({ streams: await scrape("tv", tmdbId, season, episode) });
+    res.json({ streams: await scrapeStreams("tv", tmdbId, season, episode) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
