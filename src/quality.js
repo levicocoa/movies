@@ -1,5 +1,6 @@
 const KNOWN_HEIGHTS = new Set([240, 360, 480, 540, 576, 720, 900, 960, 1080, 1440, 1600, 1800, 2160, 4320]);
 const QUALITY_ALIASES = [
+  [/\b(?:8k|4320p?)\b/i, 4320],
   [/\b(?:4k|uhd)\b/i, 2160],
   [/\b(?:2k|qhd)\b/i, 1440],
   [/\b(?:fhd|full[\s_-]*hd)\b/i, 1080],
@@ -14,10 +15,18 @@ export function qualityHeight(value) {
     if (pattern.test(text)) return height;
   }
 
-  const match = text.match(/(?:^|[^\d])(\d{3,4})\s*p?(?:$|[^\d])/i);
-  if (!match) return 0;
-  const height = Number(match[1]);
-  return KNOWN_HEIGHTS.has(height) ? height : 0;
+  // Prefer the vertical component in dimensions such as 3840x2160 or 1920x1080.
+  const dimensions = text.match(/\b\d{3,4}\s*x\s*(\d{3,4})\b/i);
+  if (dimensions) {
+    const height = Number(dimensions[1]);
+    if (KNOWN_HEIGHTS.has(height)) return height;
+  }
+
+  for (const match of text.matchAll(/(?:^|[^\d])(\d{3,4})\s*p?(?=$|[^\d])/gi)) {
+    const height = Number(match[1]);
+    if (KNOWN_HEIGHTS.has(height)) return height;
+  }
+  return 0;
 }
 
 export function qualityLabel(value) {
@@ -26,9 +35,17 @@ export function qualityLabel(value) {
 }
 
 export function streamQualityHeight(stream) {
+  const verifiedHeight = qualityHeight(stream?.verifiedQuality);
+  if (stream?.type === "hls" && verifiedHeight) return verifiedHeight;
+
+  const variantHeight = Array.isArray(stream?.workingHlsVariants || stream?.hlsVariants)
+    ? Math.max(0, ...(stream.workingHlsVariants || stream.hlsVariants).map((variant) => qualityHeight(variant.quality || variant.resolution)))
+    : 0;
   return Math.max(
+    variantHeight,
     0,
     ...[
+      stream?.verifiedQuality,
       stream?.quality,
       stream?.resolution,
       stream?.videoResolution,
@@ -45,31 +62,74 @@ export function streamQualityLabel(stream) {
   return height ? `${height}p` : null;
 }
 
+function parseHlsAttributes(raw) {
+  const attributes = {};
+  for (const match of String(raw).matchAll(/([A-Z0-9-]+)=((?:"[^"]*")|[^,]*)/gi)) {
+    attributes[match[1].toUpperCase()] = match[2].replace(/^"|"$/g, "");
+  }
+  return attributes;
+}
+
+/** Parse HLS master variants and media-playlist duration without assuming an extension. */
 export function hlsPlaylistInfo(playlist) {
-  let bestHeight = 0;
-  let bestBandwidth = 0;
-  const variantMetadata = [];
+  const lines = String(playlist).replace(/^\uFEFF/, "").split(/\r?\n/);
+  const variants = [];
+  const metadata = [];
+  let durationSeconds = 0;
 
-  for (const match of String(playlist).matchAll(/^#EXT-X-STREAM-INF:([^\r\n]*)/gim)) {
-    const attributes = match[1];
-    variantMetadata.push(attributes);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const streamInf = line.match(/^#EXT-X-STREAM-INF:(.*)$/i);
+    if (streamInf) {
+      const attributes = parseHlsAttributes(streamInf[1]);
+      let uri;
+      for (let j = i + 1; j < lines.length; j++) {
+        const candidate = lines[j].trim();
+        if (!candidate) continue;
+        if (candidate.startsWith("#")) continue;
+        uri = candidate;
+        break;
+      }
 
-    const resolution = attributes.match(/\bRESOLUTION\s*=\s*\d+\s*x\s*(\d+)/i);
-    const height = Number(resolution?.[1]) || 0;
-    const averageBandwidth = attributes.match(/\bAVERAGE-BANDWIDTH\s*=\s*(\d+)/i);
-    const peakBandwidth = attributes.match(/\bBANDWIDTH\s*=\s*(\d+)/i);
-    const bandwidth = Number(averageBandwidth?.[1] || peakBandwidth?.[1]) || 0;
-
-    if (height > bestHeight || (height === bestHeight && bandwidth > bestBandwidth)) {
-      bestHeight = height;
-      bestBandwidth = bandwidth;
+      const resolution = attributes.RESOLUTION?.match(/^(\d+)\s*x\s*(\d+)$/i);
+      const height = Number(resolution?.[2]) || 0;
+      const bandwidth = Number(attributes["AVERAGE-BANDWIDTH"] || attributes.BANDWIDTH) || 0;
+      const variant = {
+        uri,
+        width: Number(resolution?.[1]) || 0,
+        height,
+        quality: KNOWN_HEIGHTS.has(height) ? `${height}p` : null,
+        bandwidth: bandwidth || null,
+        averageBandwidth: Number(attributes["AVERAGE-BANDWIDTH"]) || null,
+        codecs: attributes.CODECS || null,
+        videoRange: attributes["VIDEO-RANGE"] || null,
+        frameRate: Number(attributes["FRAME-RATE"]) || null,
+        audioGroup: attributes.AUDIO || null,
+        attributes,
+      };
+      variants.push(variant);
+      metadata.push(streamInf[1]);
+      continue;
     }
+
+    const extinf = line.match(/^#EXTINF:([\d.]+)/i);
+    if (extinf) durationSeconds += Number(extinf[1]) || 0;
   }
 
+  const best = [...variants].sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)[0];
   return {
-    quality: KNOWN_HEIGHTS.has(bestHeight) ? `${bestHeight}p` : null,
-    bandwidth: bestBandwidth || null,
-    metadata: variantMetadata.join(" "),
+    quality: best?.quality || null,
+    bandwidth: best?.bandwidth || null,
+    averageBandwidth: best?.averageBandwidth || null,
+    codecs: best?.codecs || null,
+    videoRange: best?.videoRange || null,
+    frameRate: best?.frameRate || null,
+    audioGroup: best?.audioGroup || null,
+    metadata: metadata.join(" "),
+    variants,
+    durationSeconds: durationSeconds || null,
+    isMaster: variants.length > 0,
+    hasEndList: lines.some((line) => /^\s*#EXT-X-ENDLIST\s*$/i.test(line)),
   };
 }
 
@@ -79,4 +139,79 @@ export function hlsQualityLabel(playlist) {
 
 export function sortStreamsByQuality(streams) {
   return [...streams].sort((a, b) => streamQualityHeight(b) - streamQualityHeight(a));
+}
+
+const BAD_RELEASE_LABEL = /\b(?:cam(?:rip)?|telesync|ts|screener|hdcam(?:rip)?|hdts)\b/i;
+
+const HLS_BITRATE_THRESHOLDS = [
+  [2160, [22, 10, 4]],
+  [1440, [14, 7, 3]],
+  [1080, [12, 6, 2.5]],
+  [720, [6, 3, 1.2]],
+  [0, [4, 2, 0.8]],
+];
+const FILE_SIZE_THRESHOLDS_GB = [
+  [2160, [18, 8, 3]],
+  [1440, [10, 5, 2]],
+  [1080, [7, 3, 1]],
+  [720, [3, 1.2, 0.4]],
+  [0, [4, 1.5, 0.5]],
+];
+
+function thresholdsFor(height, table) {
+  return table.find(([minHeight]) => height >= minHeight)?.[1] || table.at(-1)[1];
+}
+
+function tier(value, thresholds) {
+  if (value >= thresholds[0]) return "Excellent";
+  if (value >= thresholds[1]) return "Good";
+  if (value >= thresholds[2]) return "Medium";
+  return "Bad";
+}
+
+/** Heuristic source-quality grade; it cannot replace inspecting the actual encode. */
+export function qualityGrade(stream) {
+  const height = streamQualityHeight(stream);
+  const descriptor = [stream?.quality, stream?.resolution, stream?.title, stream?.name, stream?.providerName]
+    .filter(Boolean)
+    .join(" ");
+  if ((height > 0 && height <= 480) || BAD_RELEASE_LABEL.test(descriptor)) return "Bad";
+
+  const bandwidth = Number(stream?.verifiedBandwidth || stream?.averageBandwidth || stream?.bandwidth || stream?.bitrate) || 0;
+  if (bandwidth > 0) {
+    return tier(bandwidth / 1_000_000, thresholdsFor(height, HLS_BITRATE_THRESHOLDS));
+  }
+
+  const sizeBytes = Number(stream?.contentLength || stream?.estimatedSizeBytes) || 0;
+  if (sizeBytes > 0) {
+    return tier(sizeBytes / (1024 ** 3), thresholdsFor(height, FILE_SIZE_THRESHOLDS_GB));
+  }
+
+  // Keep sources with missing metadata. Their grade is deliberately conservative,
+  // rather than pretending an unreported bitrate or size is high quality.
+  if (height === 0) return "Medium";
+  return height >= 720 ? "Medium" : "Bad";
+}
+
+export function qualityGradeValue(grade) {
+  return ({ Bad: 0, Medium: 1, Good: 2, Excellent: 3 })[grade] ?? 1;
+}
+
+export function streamBandwidthMbps(stream) {
+  const value = Number(stream?.verifiedBandwidth || stream?.averageBandwidth || stream?.bandwidth || stream?.bitrate);
+  return Number.isFinite(value) && value > 0 ? value / 1_000_000 : null;
+}
+
+export function streamSizeBytes(stream) {
+  const value = Number(stream?.contentLength || stream?.estimatedSizeBytes);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function estimateHlsSizeBytes(bandwidthBitsPerSecond, durationSeconds) {
+  const bandwidth = Number(bandwidthBitsPerSecond);
+  const duration = Number(durationSeconds);
+  if (!Number.isFinite(bandwidth) || bandwidth <= 0 || !Number.isFinite(duration) || duration <= 0) return null;
+  // Include a modest 4% allowance for audio/container overhead when the advertised
+  // bandwidth describes the video variant rather than the complete mux.
+  return Math.round((bandwidth * duration * 1.04) / 8);
 }
