@@ -7,6 +7,8 @@ import {
   qualityHeight,
   qualityLabel,
   sortStreamsByQuality,
+  streamQualityDisplay,
+  streamQualityLabel,
 } from "../src/quality.js";
 
 describe("stream quality labels and estimates", () => {
@@ -17,6 +19,23 @@ describe("stream quality labels and estimates", () => {
     expect(qualityHeight("480p WEB-DL")).toBe(480);
     expect(qualityHeight("3840x2160 HEVC")).toBe(2160);
     expect(qualityHeight("1920x1080 AVC")).toBe(1080);
+  });
+
+  test("finds resolution hints in source filenames, quality query params, and non-standard variants", () => {
+    expect(streamQualityLabel({
+      type: "file",
+      url: "https://cdn.example/releases/movie_1080p.mkv?token=secret",
+    })).toBe("1080p");
+    expect(streamQualityLabel({
+      type: "hls",
+      url: "https://cdn.example/playlist.m3u8?quality=800p",
+    })).toBe("800p");
+    expect(streamQualityLabel({ type: "hls", hlsVariants: [{ height: 800 }] })).toBe("800p");
+    expect(streamQualityDisplay({
+      type: "hls",
+      hlsVariants: [{ bandwidth: 4_000_000 }, { bandwidth: 8_000_000 }],
+    })).toBe("Adaptive");
+    expect(streamQualityDisplay({ type: "file", quality: "unknown" })).toBe("Resolution not reported");
   });
 
   test("parses HLS variants, codec metadata and media duration", () => {

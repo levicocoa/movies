@@ -4,6 +4,7 @@ import {
   qualityGrade,
   qualityGradeValue,
   streamBandwidthMbps,
+  streamQualityDisplay,
   streamQualityHeight,
   streamQualityLabel,
   streamSizeBytes,
@@ -192,6 +193,7 @@ function describeStream(stream) {
   const copy = {
     ...stream,
     quality: streamQualityLabel(stream) || stream.quality,
+    qualityDisplay: streamQualityDisplay(stream),
     qualityGrade: qualityGrade({ ...stream, estimatedSizeBytes }),
     availabilityStatus: stream.availabilityStatus || stream.availability || "Unverified",
   };

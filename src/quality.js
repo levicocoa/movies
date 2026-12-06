@@ -8,21 +8,46 @@ const QUALITY_ALIASES = [
   [/\bsd\b/i, 480],
 ];
 
+function isPlausibleVideoHeight(height) {
+  return Number.isInteger(height) && height >= 144 && height <= 4320;
+}
+
+function qualityUrlHints(stream) {
+  try {
+    const url = new URL(stream?.url);
+    const hints = [decodeURIComponent(url.pathname.split("/").at(-1) || "")];
+    for (const [key, value] of url.searchParams) {
+      if (/^(?:quality|resolution|res|height|video[_-]?quality|q|file[_-]?name|filename|file)$/i.test(key)) hints.push(value);
+    }
+    return hints;
+  } catch {
+    return [];
+  }
+}
+
 export function qualityHeight(value) {
   if (value == null) return 0;
+  if (typeof value === "number") return KNOWN_HEIGHTS.has(value) ? value : 0;
   const text = String(value).trim();
   for (const [pattern, height] of QUALITY_ALIASES) {
     if (pattern.test(text)) return height;
   }
 
-  // Prefer the vertical component in dimensions such as 3840x2160 or 1920x1080.
-  const dimensions = text.match(/\b\d{3,4}\s*x\s*(\d{3,4})\b/i);
+  // Prefer the vertical component in dimensions, including uncommon encodes like 1280x800.
+  const dimensions = text.match(/\b\d{3,5}\s*x\s*(\d{3,4})\b/i);
   if (dimensions) {
     const height = Number(dimensions[1]);
-    if (KNOWN_HEIGHTS.has(height)) return height;
+    if (isPlausibleVideoHeight(height)) return height;
   }
 
-  for (const match of text.matchAll(/(?:^|[^\d])(\d{3,4})\s*p?(?=$|[^\d])/gi)) {
+  // Explicit p/i suffixes are strong quality hints even for non-standard heights.
+  for (const match of text.matchAll(/(?:^|[^\d])(\d{3,4})\s*[pi](?=$|[^a-z0-9])/gi)) {
+    const height = Number(match[1]);
+    if (isPlausibleVideoHeight(height)) return height;
+  }
+
+  // Bare numbers are ambiguous (often years or IDs), so accept only standard heights.
+  for (const match of text.matchAll(/(?:^|[^\d])(\d{3,4})(?=$|[^\d])/gi)) {
     const height = Number(match[1]);
     if (KNOWN_HEIGHTS.has(height)) return height;
   }
@@ -38,8 +63,16 @@ export function streamQualityHeight(stream) {
   const verifiedHeight = qualityHeight(stream?.verifiedQuality);
   if (stream?.type === "hls" && verifiedHeight) return verifiedHeight;
 
-  const variantHeight = Array.isArray(stream?.workingHlsVariants || stream?.hlsVariants)
-    ? Math.max(0, ...(stream.workingHlsVariants || stream.hlsVariants).map((variant) => qualityHeight(variant.quality || variant.resolution)))
+  const variants = stream?.workingHlsVariants || stream?.hlsVariants;
+  const variantHeight = Array.isArray(variants)
+    ? Math.max(
+        0,
+        ...variants.map((variant) => {
+          const labelHeight = qualityHeight(variant?.quality || variant?.resolution);
+          const numericHeight = Number(variant?.height);
+          return labelHeight || (isPlausibleVideoHeight(numericHeight) ? numericHeight : 0);
+        }),
+      )
     : 0;
   return Math.max(
     variantHeight,
@@ -52,7 +85,12 @@ export function streamQualityHeight(stream) {
       stream?.providerName,
       stream?.name,
       stream?.title,
+      stream?.description,
+      stream?.label,
+      stream?.fileName,
+      stream?.filename,
       stream?.hlsMetadata,
+      ...qualityUrlHints(stream),
     ].map(qualityHeight),
   );
 }
@@ -60,6 +98,21 @@ export function streamQualityHeight(stream) {
 export function streamQualityLabel(stream) {
   const height = streamQualityHeight(stream);
   return height ? `${height}p` : null;
+}
+
+const MISSING_QUALITY = /^(?:unknown|n\/?a|none|not reported|quality unknown|resolution unknown)$/i;
+
+/** User-facing fallback that does not pretend a missing resolution was measured. */
+export function streamQualityDisplay(stream) {
+  const resolution = streamQualityLabel(stream);
+  if (resolution) return resolution;
+
+  const raw = String(stream?.quality || "").trim();
+  if (raw && !MISSING_QUALITY.test(raw)) return raw;
+
+  const variants = stream?.workingHlsVariants || stream?.hlsVariants;
+  if (stream?.type === "hls" && Array.isArray(variants) && variants.length > 1) return "Adaptive";
+  return "Resolution not reported";
 }
 
 function parseHlsAttributes(raw) {
@@ -98,7 +151,7 @@ export function hlsPlaylistInfo(playlist) {
         uri,
         width: Number(resolution?.[1]) || 0,
         height,
-        quality: KNOWN_HEIGHTS.has(height) ? `${height}p` : null,
+        quality: isPlausibleVideoHeight(height) ? `${height}p` : null,
         bandwidth: bandwidth || null,
         averageBandwidth: Number(attributes["AVERAGE-BANDWIDTH"]) || null,
         codecs: attributes.CODECS || null,

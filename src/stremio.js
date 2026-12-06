@@ -4,7 +4,7 @@ import { tmdb } from "./tmdb.js";
 import {
   qualityGrade,
   streamBandwidthMbps,
-  streamQualityLabel,
+  streamQualityDisplay,
   streamSizeBytes,
 } from "./quality.js";
 import {
@@ -116,7 +116,7 @@ function asStremioStream(stream, baseUrl) {
 
     const provider = stream.providerName || stream.provider || "Movies";
     const grade = stream.qualityGrade || qualityGrade(stream);
-    const quality = streamQualityLabel(stream) || "Quality unknown";
+    const quality = streamQualityDisplay(stream);
     const hdr = isDolbyVisionStream(stream)
       ? "DV (HDR10 fallback)"
       : hasHdr10Fallback(stream)

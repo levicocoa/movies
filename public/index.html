@@ -67,6 +67,7 @@
     .server-btn.grade-medium { border-color: #71602c; color: #e0c271; }
     .server-btn.grade-bad { border-color: #693c3c; color: #d88989; }
     .server-btn.active { color: #fff; }
+    .server-btn.unsupported { opacity: 0.65; border-color: #693c3c; }
     .server-btn.dead { opacity: 0.4; text-decoration: line-through; }
 
     .player-content { flex: 1; position: relative; background: #000; }
@@ -283,6 +284,67 @@ function proxyUrl(stream) {
   return u;
 }
 
+let cachedHevcSupport;
+function browserSupportsHevc() {
+  if (cachedHevcSupport !== undefined) return cachedHevcSupport;
+  const video = document.createElement('video');
+  const mediaSource = window.MediaSource || window.WebKitMediaSource;
+  const mimeTypes = [
+    'video/mp4; codecs="hvc1.1.6.L93.B0"',
+    'video/mp4; codecs="hev1.1.6.L93.B0"',
+    'video/mp4; codecs="hvc1"',
+    'video/mp4; codecs="hev1"',
+  ];
+  cachedHevcSupport = mimeTypes.some((mime) => {
+    try {
+      return Boolean(video.canPlayType(mime) || mediaSource?.isTypeSupported?.(mime));
+    } catch {
+      return false;
+    }
+  });
+  return cachedHevcSupport;
+}
+
+function hasHevcCodec(...values) {
+  return values.some((value) => /\b(?:hevc|h\.?265|hvc1|hev1|dvhe|dvh1|dva1)\b/i.test(String(value || '')));
+}
+
+function streamPlaybackWarning(stream) {
+  const variants = Array.isArray(stream.hlsVariants) ? stream.hlsVariants : [];
+  const codedVariants = variants.filter((variant) => typeof variant?.codecs === 'string' && variant.codecs);
+  const hasUnspecifiedVariant = variants.some((variant) => !variant?.codecs);
+  if (stream.type === 'hls' && codedVariants.length && !hasUnspecifiedVariant) {
+    const hasSupportedCodec = codedVariants.some((variant) => !hasHevcCodec(variant.codecs) || browserSupportsHevc());
+    if (!hasSupportedCodec) return 'HEVC is not supported by this browser';
+  }
+
+  if (!(stream.type === 'hls' && hasUnspecifiedVariant) && hasHevcCodec(
+    stream.codec,
+    stream.codecName,
+    stream.videoCodec,
+    stream.providerName,
+  ) && !browserSupportsHevc()) {
+    return 'HEVC is not supported by this browser';
+  }
+
+  if (stream.type !== 'hls') {
+    let extension = '';
+    try {
+      extension = new URL(stream.url).pathname.split('.').pop().toLowerCase();
+    } catch {}
+    const mime = String(stream.mimeType || stream.contentType || '').toLowerCase();
+    const containers = {
+      mkv: ['video/x-matroska', 'MKV'],
+      avi: ['video/x-msvideo', 'AVI'],
+    };
+    const container = containers[extension] || (/matroska/i.test(mime) ? ['video/x-matroska', 'MKV'] : /x-msvideo/i.test(mime) ? ['video/x-msvideo', 'AVI'] : null);
+    if (container && !document.createElement('video').canPlayType(mime || container[0])) {
+      return `${container[1]} playback is not supported by this browser`;
+    }
+  }
+  return null;
+}
+
 let playToken = 0;
 
 function playStream(stream, idx, auto = false) {
@@ -299,7 +361,7 @@ function playStream(stream, idx, auto = false) {
   let failed = false;
   const playerContext = {
     provider: stream.providerName || stream.provider || 'Unknown',
-    quality: stream.quality || 'unknown',
+    quality: stream.qualityDisplay || stream.quality || 'unknown',
   };
   const fail = () => {
     if (failed || token !== playToken) return;
@@ -307,9 +369,14 @@ function playStream(stream, idx, auto = false) {
     clearTimeout(stall);
     stream.dead = true;
     if (btn) btn.classList.add('dead');
-    const next = idx + 1;
-    if (auto && next < currentStreams.length) {
-      status.textContent = `${stream.providerName} failed — trying next server...`;
+    const nextAfterCurrent = currentStreams.findIndex((candidate, i) => i > idx && !candidate.dead);
+    const next = nextAfterCurrent >= 0
+      ? nextAfterCurrent
+      : currentStreams.findIndex((candidate, i) => i !== idx && !candidate.dead);
+    if (auto && next >= 0) {
+      const errorCode = video.error?.code;
+      const reason = errorCode === 4 ? ' (unsupported format or codec)' : '';
+      status.textContent = `${stream.providerName} failed${reason} — trying next server...`;
       playStream(currentStreams[next], next, true);
     } else if (auto && !refetched) {
       // slower providers finish after the first response; pick them up
@@ -339,14 +406,15 @@ function playStream(stream, idx, auto = false) {
 
   if (stream.type === 'hls') {
     const src = proxyUrl(stream);
-    if (Hls.isSupported()) {
+    const HlsLib = window.Hls;
+    if (HlsLib?.isSupported()) {
       // Keep the adaptive master playlist instead of pinning one 4K variant; HLS.js
       // can choose a lower rendition if playback or bandwidth requires it.
-      const hls = new Hls();
+      const hls = new HlsLib();
       hls.loadSource(src);
       hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
-      hls.on(Hls.Events.ERROR, (_e, data) => {
+      hls.on(HlsLib.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
+      hls.on(HlsLib.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         // Avoid logging playback URLs because provider links can contain signed tokens.
         console.warn('[player] fatal HLS error', {
@@ -361,6 +429,10 @@ function playStream(stream, idx, auto = false) {
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = src;
       video.play().catch(() => {});
+    } else {
+      status.textContent = 'HLS is not supported by this browser; trying another source...';
+      fail();
+      return;
     }
   } else {
     video.src = proxyUrl(stream);
@@ -388,7 +460,10 @@ function renderServerBar(streams) {
     const current = uniqueByUrl.get(key);
     if (!current || Number(stream.rankScore || 0) > Number(current.rankScore || 0)) uniqueByUrl.set(key, stream);
   }
-  const unique = [...uniqueByUrl.values()].sort((a, b) => Number(b.rankScore || 0) - Number(a.rankScore || 0));
+  const unique = [...uniqueByUrl.values()].sort((a, b) => {
+    const compatibility = Number(Boolean(streamPlaybackWarning(a))) - Number(Boolean(streamPlaybackWarning(b)));
+    return compatibility || Number(b.rankScore || 0) - Number(a.rankScore || 0);
+  });
   currentStreams = unique;
   bar.replaceChildren();
 
@@ -396,20 +471,24 @@ function renderServerBar(streams) {
     const btn = document.createElement('button');
     const grade = String(s.qualityGrade || 'Medium').toLowerCase();
     const health = String(s.availabilityStatus || 'Unverified');
-    btn.className = `server-btn grade-${grade}${i === 0 ? ' active' : ''}${s.dead ? ' dead' : ''}`;
+    const warning = streamPlaybackWarning(s);
+    btn.className = `server-btn grade-${grade}${i === 0 ? ' active' : ''}${s.dead ? ' dead' : ''}${warning ? ' unsupported' : ''}`;
     btn.dataset.idx = String(i);
     btn.textContent = [
       s.providerName || s.provider || 'Server',
       s.qualityGrade || 'Medium',
-      s.quality || 'Quality unknown',
+      s.qualityDisplay || s.quality || 'Resolution not reported',
       ...streamMetrics(s),
       s.type === 'hls' ? 'HLS' : s.type === 'file' ? 'FILE' : 'STREAM',
       health,
+      warning ? `⚠ ${warning}` : null,
     ].filter(Boolean).join(' · ');
-    btn.title = health === 'Verified'
-      ? 'Verified by checking the playlist/file and an initial media segment; playback can still fail later.'
-      : `Playback has not been fully confirmed (${health}).`;
-    btn.addEventListener('click', () => playStream(currentStreams[i], i));
+    btn.title = warning
+      ? `${warning}. This source is still selectable; playback will fall through if it fails.`
+      : health === 'Verified'
+        ? 'Verified by checking the playlist/file and an initial media segment; playback can still fail later.'
+        : `Playback has not been fully confirmed (${health}).`;
+    btn.addEventListener('click', () => playStream(currentStreams[i], i, true));
     bar.appendChild(btn);
   });
 }
