@@ -2,6 +2,7 @@ import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
 import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
+import { shareInFlight } from "../in-flight.js";
 
 const router = Router();
 
@@ -55,6 +56,7 @@ router.get("/tv/:id/season/:season", async (req, res) => {
 const CACHE_TTL = 20 * 60 * 1000;
 const CACHE_MAX = 200;
 const cache = new Map();
+const pendingScrapes = new Map();
 
 async function scrape(type, tmdbId, season, episode) {
   const key = [type, tmdbId, season, episode].join(":");
@@ -67,9 +69,11 @@ async function scrape(type, tmdbId, season, episode) {
     cache.set(key, { at: Date.now(), streams });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   };
-  const streams = await scrapeAll(type, tmdbId, season, episode, PROVIDERS, store);
-  store(streams);
-  return streams;
+  return shareInFlight(pendingScrapes, key, async () => {
+    const streams = await scrapeAll(type, tmdbId, season, episode, PROVIDERS, store);
+    store(streams);
+    return streams;
+  });
 }
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {
