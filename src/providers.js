@@ -1,12 +1,10 @@
 import { cinesrcExtract } from "./cinesrc.js";
 import { vidlinkExtract } from "./vidlink.js";
+import { createScrapeJob } from "./scrape-job.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const PROVIDER_TIMEOUT = 15000;
-const GRACE_AFTER_FIRST = 6000;
-const HARD_DEADLINE = 18000;
 const CHECK_TIMEOUT = 6000;
 const MIN_SEGMENT_BYTES = 1024;
 
@@ -36,14 +34,6 @@ function sortByQuality(streams) {
     const hb = (b.type === "hls" || /\.m3u8/i.test(b.url || "")) ? 1 : 0;
     return hb - ha;
   });
-}
-
-function withTimeout(promise, ms) {
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise((r) => (timer = setTimeout(() => r([]), ms))),
-  ]).finally(() => clearTimeout(timer));
 }
 
 export function childUrl(ref, base, token) {
@@ -107,42 +97,20 @@ async function isAlive(stream) {
   }
 }
 
-export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS, onSettled) {
-  const slots = tasks.map(() => []);
-  let onLive = () => {};
-  const pending = tasks.map((p, i) =>
-    withTimeout(
-      Promise.resolve()
-        .then(() => p.extract(type, tmdbId, season, episode))
-        .then((streams) =>
-          Promise.all(
-            streams.map(async (s, j) => {
-              slots[i][j] = (await isAlive(s)) && s;
-              if (slots[i][j]) onLive();
-            }),
-          ),
-        )
-        .catch(() => {}),
-      p.timeout ?? PROVIDER_TIMEOUT,
-    ),
-  );
-
-  const collect = () => slots.flatMap((s) => s.filter(Boolean));
-  if (onSettled) Promise.all(pending).then(() => onSettled(sortByQuality(collect())));
-
-  await new Promise((resolve) => {
-    let grace = null;
-    const hard = setTimeout(resolve, HARD_DEADLINE);
-    const done = () => {
-      clearTimeout(hard);
-      clearTimeout(grace);
-      resolve();
-    };
-    Promise.all(pending).then(done);
-    onLive = () => (grace ??= setTimeout(done, GRACE_AFTER_FIRST));
+export function startScrape(type, tmdbId, season, episode, tasks = PROVIDERS) {
+  return createScrapeJob({
+    tasks,
+    args: [type, tmdbId, season, episode],
+    validate: isAlive,
+    sort: sortByQuality,
   });
+}
 
-  return sortByQuality(collect());
+// Preserve the existing grace window for callers that want a fuller source list.
+export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS, onSettled) {
+  const job = startScrape(type, tmdbId, season, episode, tasks);
+  if (onSettled) job.done.then(onSettled).catch(() => {});
+  return job.ready;
 }
 
 export { PROVIDERS, sortByQuality, qualityRank };

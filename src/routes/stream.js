@@ -1,8 +1,8 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
-import { shareInFlight } from "../in-flight.js";
+import { PROVIDERS, childUrl, startScrape, upstreamHeaders } from "../providers.js";
+import { createStreamSearch } from "../stream-search.js";
 
 const router = Router();
 
@@ -52,33 +52,16 @@ router.get("/tv/:id/season/:season", async (req, res) => {
   res.json(await tmdb(`/tv/${req.params.id}/season/${req.params.season}`));
 });
 
-// short-lived cache: repeat plays are instant and we hit rate-limited sites less
-const CACHE_TTL = 20 * 60 * 1000;
-const CACHE_MAX = 200;
-const cache = new Map();
-const pendingScrapes = new Map();
+const scrape = createStreamSearch({ start: startScrape });
 
-async function scrape(type, tmdbId, season, episode) {
-  const key = [type, tmdbId, season, episode].join(":");
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.streams;
-
-  const store = (streams) => {
-    if (!streams.length) return;
-    cache.delete(key);
-    cache.set(key, { at: Date.now(), streams });
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  };
-  return shareInFlight(pendingScrapes, key, async () => {
-    const streams = await scrapeAll(type, tmdbId, season, episode, PROVIDERS, store);
-    store(streams);
-    return streams;
-  });
+function searchOptions(req) {
+  return { fast: req.query.fast === "1", refresh: req.query.refresh === "1" };
 }
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {
   try {
-    res.json({ streams: await scrape("movie", req.params.tmdbId) });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await scrape("movie", req.params.tmdbId, undefined, undefined, searchOptions(req)));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -87,7 +70,8 @@ router.get("/stream/movie/:tmdbId", async (req, res) => {
 router.get("/stream/tv/:tmdbId/:season/:episode", async (req, res) => {
   const { tmdbId, season, episode } = req.params;
   try {
-    res.json({ streams: await scrape("tv", tmdbId, season, episode) });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await scrape("tv", tmdbId, season, episode, searchOptions(req)));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }

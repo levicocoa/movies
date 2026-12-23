@@ -5,6 +5,7 @@
   "type": "module",
   "main": "src/index.js",
   "scripts": {
+    "test": "node --test tests/*.test.js",
     "start": "bun src/index.js",
     "dev": "bun --watch src/index.js"
   },

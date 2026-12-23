@@ -36,6 +36,17 @@ runs on port 3000 by default.
 
 ### streaming
 
+Both stream endpoints accept `?fast=1` to return as soon as the first stream
+passes its liveness check. Responses contain `{streams, complete}`. When
+`complete` is false, poll the same URL to collect the remaining alternatives;
+requests share the running search rather than starting another scrape. Calls
+without `fast=1` retain the existing grace window for a fuller initial list.
+Use `refresh=1` on the initial request to bypass completed cached results,
+then omit it when polling. Stream-discovery responses use `Cache-Control: no-store`.
+
+Search deadlines and validation remain bounded. Results that finish after a
+search has timed out cannot change its final response or cached result.
+
 - `GET /api/stream/movie/:tmdbId` — scrape movie streams
 - `GET /api/stream/tv/:tmdbId/:season/:episode` — scrape TV episode streams
 - `GET /api/proxy?url=&headers=` — CORS proxy for playback (rewrites m3u8 segment/key URLs, forwards a stream's required `headers` JSON — a `null` value drops that default header — supports Range for mp4 seeking)
