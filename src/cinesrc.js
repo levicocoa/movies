@@ -556,13 +556,15 @@ export async function cinesrcExtract(type, tmdbId, season, episode) {
     const providers = await callAction(config.providerListActionId, [], fullPath, {}, boot._cookies);
     if (!Array.isArray(providers) || !providers.length) return [];
 
-    // Every advertised alternative, ordered by rank, each a separate mirror.
-    const alternatives = [...providers]
-      .sort((a, b) => (b.rank || 0) - (a.rank || 0));
+    // top-ranked servers, each one a separate mirror
+    const top = providers
+      .filter((p) => p.rank == null || p.rank >= 0)
+      .sort((a, b) => (b.rank || 0) - (a.rank || 0))
+      .slice(0, 3);
 
     // each server needs its own challenge solve (~2s); run them side by side so the
     // provider answers inside the scrape's grace window
-    const perServer = await Promise.all(alternatives.map(async (prov, i) => {
+    const perServer = await Promise.all(top.map(async (prov, i) => {
       const results = [];
       try {
         // challenge tokens are single-use, so every attempt needs a fresh bootstrap + solve
