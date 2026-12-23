@@ -1,5 +1,6 @@
 import vm from "node:vm";
 import { Window } from "happy-dom";
+import { selectCinesrcProviders } from "./cinesrc-selection.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -556,11 +557,7 @@ export async function cinesrcExtract(type, tmdbId, season, episode) {
     const providers = await callAction(config.providerListActionId, [], fullPath, {}, boot._cookies);
     if (!Array.isArray(providers) || !providers.length) return [];
 
-    // top-ranked servers, each one a separate mirror
-    const top = providers
-      .filter((p) => p.rank == null || p.rank >= 0)
-      .sort((a, b) => (b.rank || 0) - (a.rank || 0))
-      .slice(0, 3);
+    const top = selectCinesrcProviders(providers);
 
     // each server needs its own challenge solve (~2s); run them side by side so the
     // provider answers inside the scrape's grace window
