@@ -11,7 +11,7 @@ export function createStreamSearch({
   const cache = new Map();
   const pending = new Map();
 
-  return async function search(type, tmdbId, season, episode, { fast = false, refresh = false } = {}) {
+  return async function search(type, tmdbId, season, episode, { fast = false, refresh = false, waitForFirst = true } = {}) {
     const key = [type, tmdbId, season, episode].join(":");
     let job = pending.get(key);
     if (!job) {
@@ -34,7 +34,7 @@ export function createStreamSearch({
     }
 
     if (fast) {
-      if (!job.snapshot().length && !job.complete) await job.first;
+      if (waitForFirst && !job.snapshot().length && !job.complete) await job.first;
     } else {
       await job.ready;
     }

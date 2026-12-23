@@ -11,7 +11,7 @@ const MIN_SEGMENT_BYTES = 1024;
 // Locked to CineSrc (all variants: Light, Nebula, etc. via cinesrcExtract) + VidLink only.
 // Streams are sorted highest advertised quality first after liveness checks.
 const PROVIDERS = [
-  { id: "cinesrc", name: "CineSrc", extract: cinesrcExtract },
+  { id: "cinesrc", name: "CineSrc", extract: cinesrcExtract, timeout: 180000, streamUpdates: true },
   { id: "vidlink", name: "VidLink", extract: vidlinkExtract },
 ];
 
@@ -103,6 +103,7 @@ export function startScrape(type, tmdbId, season, episode, tasks = PROVIDERS) {
     args: [type, tmdbId, season, episode],
     validate: isAlive,
     sort: sortByQuality,
+    hardDeadline: 185000,
   });
 }
 

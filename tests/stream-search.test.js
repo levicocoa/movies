@@ -49,6 +49,18 @@ test("first response starts playback while polls share the live search and colle
   assert.equal(f.starts(), 1);
 });
 
+test("fast searches can return an empty partial result without waiting for extraction", async () => {
+  const f = fixture();
+  const first = await f.search("movie", "2", undefined, undefined, { fast: true, waitForFirst: false });
+  assert.deepEqual(first, { streams: [], complete: false });
+  assert.equal(f.starts(), 1);
+  f.jobs[0].finish();
+  await f.jobs[0].job.done;
+  const later = await f.search("movie", "2", undefined, undefined, { fast: true, waitForFirst: false });
+  assert.deepEqual(later.streams.map((source) => source.url), ["fast", "alternative"]);
+  assert.equal(later.complete, true);
+});
+
 test("refresh bypasses completed cache, while simultaneous refreshes reuse work", async () => {
   const f = fixture();
   await f.search("movie", "1", undefined, undefined, { fast: true });

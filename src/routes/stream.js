@@ -55,7 +55,11 @@ router.get("/tv/:id/season/:season", async (req, res) => {
 const scrape = createStreamSearch({ start: startScrape });
 
 function searchOptions(req) {
-  return { fast: req.query.fast === "1", refresh: req.query.refresh === "1" };
+  return {
+    fast: req.query.fast === "1",
+    refresh: req.query.refresh === "1",
+    waitForFirst: req.query.wait !== "0",
+  };
 }
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {

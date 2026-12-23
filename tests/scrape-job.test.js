@@ -35,6 +35,25 @@ test("first playback waits for validation but not the slower provider", async ()
   assert.equal(job.complete, true);
 });
 
+test("a provider can publish a validated server before extraction finishes", async () => {
+  const finish = deferred();
+  const candidate = stream("cinesrc-light");
+  const callbackJob = createScrapeJob({
+    args: [],
+    tasks: [{ streamUpdates: true, extract: (...args) => {
+      const publish = args.at(-1);
+      publish([candidate]);
+      return finish.promise;
+    } }],
+    validate: async () => true,
+    graceAfterFirst: 5,
+  });
+  assert.deepEqual((await callbackJob.first).map((source) => source.id), ["cinesrc-light"]);
+  assert.equal(callbackJob.complete, false);
+  finish.resolve([candidate]);
+  assert.deepEqual((await callbackJob.done).map((source) => source.id), ["cinesrc-light"]);
+});
+
 test("legacy ready still collects alternatives through the grace window", async () => {
   const slow = deferred();
   const job = createScrapeJob({

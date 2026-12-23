@@ -23,6 +23,7 @@ export function createScrapeJob({
   let graceTimer;
   let hardTimer;
   let foundFirst = false;
+  const acceptedUrls = tasks.map(() => new Set());
   const snapshot = () => sort(slots.flatMap((streams) => streams.filter(Boolean)));
 
   const finish = () => {
@@ -43,24 +44,31 @@ export function createScrapeJob({
     graceTimer = setTimeout(() => ready.resolve(snapshot()), graceAfterFirst);
   };
 
+  const addStreams = async (index, streams, isActive) => {
+    if (!Array.isArray(streams) || !isActive() || complete) return;
+    await Promise.all(streams.map(async (stream) => {
+      const url = stream?.url;
+      if (!url || acceptedUrls[index].has(url)) return;
+      try {
+        const live = await validate(stream);
+        if (!live || !isActive() || complete || acceptedUrls[index].has(url)) return;
+        acceptedUrls[index].add(url);
+        slots[index].push(stream);
+        onLive();
+      } catch {}
+    }));
+  };
+
   const pending = tasks.map(async (provider, index) => {
     let active = true;
     let timer;
+    const isActive = () => active;
     const work = Promise.resolve()
-      .then(() => provider.extract(...args))
-      .then(async (streams) => {
-        if (!Array.isArray(streams) || !active || complete) return;
-        await Promise.all(streams.map(async (stream, streamIndex) => {
-          try {
-            const live = await validate(stream);
-            // Expired work must not mutate a completed search/cache later.
-            if (live && active && !complete) {
-              slots[index][streamIndex] = stream;
-              onLive();
-            }
-          } catch {}
-        }));
-      })
+      .then(() => provider.extract(
+        ...args,
+        ...(provider.streamUpdates ? [(streams) => addStreams(index, streams, isActive)] : []),
+      ))
+      .then((streams) => addStreams(index, streams, isActive))
       .catch(() => {});
     await Promise.race([
       work,

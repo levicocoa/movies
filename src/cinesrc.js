@@ -544,7 +544,7 @@ async function solveChallenge(config, encoded, rToken, pToken, embedPath, search
   };
 }
 
-export async function cinesrcExtract(type, tmdbId, season, episode) {
+export async function cinesrcExtract(type, tmdbId, season, episode, onStreams) {
   try {
     const config = await discoverConfig();
     const isTV = type !== "movie";
@@ -619,6 +619,7 @@ export async function cinesrcExtract(type, tmdbId, season, episode) {
       } catch (e) {
         console.log(`[cinesrc] ${prov.id}:`, e.message);
       }
+      if (results.length && onStreams) await onStreams(results);
       return results;
     }));
 
