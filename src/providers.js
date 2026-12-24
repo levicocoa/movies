@@ -237,8 +237,24 @@ function qualityRank(s) {
   return 0;
 }
 
+// Servers that always come first, in this order (same tier = highest quality first).
+const SERVER_PREFERENCE = [
+  /^vidnest\s*beta\b/i,
+  /^cinesrc\s*(light|nebula)\b/i,
+  /^vidfast\b/i,
+  /^videasy\b/i,
+];
+
+export function serverPreference(stream) {
+  const name = String(stream?.providerName || stream?.provider || "");
+  const i = SERVER_PREFERENCE.findIndex((re) => re.test(name));
+  return i < 0 ? SERVER_PREFERENCE.length : i;
+}
+
 function sortByQuality(streams) {
   return [...streams].sort((a, b) => {
+    const p = serverPreference(a) - serverPreference(b);
+    if (p) return p;
     const qb = qualityRank(b) - qualityRank(a);
     if (qb) return qb;
     const ha = (a.type === "hls" || /\.m3u8/i.test(a.url || "")) ? 1 : 0;
