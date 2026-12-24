@@ -225,14 +225,33 @@ const PROVIDERS = [
   { id: "vidlink", name: "VidLink", extract: vidlinkExtract },
 ];
 
-// Advertised quality of a stream, used to show the best source first.
+// Biggest RESOLUTION=WxH listed in an HLS master playlist (0x0 if none).
+export function playlistSize(text) {
+  let width = 0;
+  let height = 0;
+  for (const m of String(text || "").matchAll(/RESOLUTION=(\d+)x(\d+)/gi)) {
+    const w = +m[1];
+    const h = +m[2];
+    if (h > height || (h === height && w > width)) {
+      width = w;
+      height = h;
+    }
+  }
+  return { width, height };
+}
+
+// Quality of a stream, used to show the best source first. A height measured from the
+// playlist (`stream.height`) is the real top resolution and beats advertised labels.
 function qualityRank(s) {
-  const q = `${s.quality || ""} ${s.name || ""} ${s.url || ""} ${s.providerName || ""}`.toLowerCase();
-  const m = q.match(/(2160|1440|1080|720|480|360)\s*p?\b/);
+  if (s.height > 0) return +s.height;
+  const meta = `${s.quality || ""} ${s.name || ""} ${s.providerName || ""}`.toLowerCase();
+  const m = meta.match(/(2160|1440|1080|720|480|360)\s*p?\b/);
   if (m) return +m[1];
-  if (/\b4k\b|uhd/.test(q)) return 2160;
-  if (/\bfhd\b|full\s*hd/.test(q)) return 1080;
-  if (s.height) return +s.height;
+  if (/\b4k\b|uhd/.test(meta)) return 2160;
+  if (/\bfhd\b|full\s*hd/.test(meta)) return 1080;
+  const u = String(s.url || "").toLowerCase();
+  const mu = u.match(/(2160|1440|1080|720|480|360)\s*p?\b/);
+  if (mu) return +mu[1];
   if (s.maxHeight) return +s.maxHeight;
   return 0;
 }
@@ -251,12 +270,13 @@ export function serverPreference(stream) {
   return i < 0 ? SERVER_PREFERENCE.length : i;
 }
 
+// Highest real quality first (4K/2160p before 1080p); preferred servers break ties.
 function sortByQuality(streams) {
   return [...streams].sort((a, b) => {
-    const p = serverPreference(a) - serverPreference(b);
-    if (p) return p;
     const qb = qualityRank(b) - qualityRank(a);
     if (qb) return qb;
+    const p = serverPreference(a) - serverPreference(b);
+    if (p) return p;
     const ha = (a.type === "hls" || /\.m3u8/i.test(a.url || "")) ? 1 : 0;
     const hb = (b.type === "hls" || /\.m3u8/i.test(b.url || "")) ? 1 : 0;
     return hb - ha;
@@ -366,6 +386,15 @@ async function isAlive(stream) {
       const r = await get(url);
       const text = r.ok ? await r.text() : "";
       if (!text.trimStart().startsWith("#EXTM3U")) return false;
+      // Record the real top resolution from the master playlist; providers rarely label it.
+      if (text.includes("#EXT-X-STREAM-INF")) {
+        const { width, height } = playlistSize(text);
+        if (height > (stream.height || 0)) {
+          stream.height = height;
+          if (width) stream.width = width;
+          stream.quality = `${height}p`;
+        }
+      }
       const refs = text
         .split("\n")
         .map((l) => l.trim())
