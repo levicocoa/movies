@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, childUrl, startScrape, upstreamHeaders } from "../providers.js";
+import { PROVIDERS, childUrl, fetchUpstream, findTs, isImage, startScrape, upstreamHeaders } from "../providers.js";
+import { listPstream, pstreamTasks } from "../pstream.js";
 import { createStreamSearch } from "../stream-search.js";
 
 const router = Router();
@@ -12,6 +13,7 @@ const UA =
 router.get("/sources", (_req, res) => {
   res.json({
     custom: PROVIDERS.map(({ id, name }) => ({ id, name })),
+    ...listPstream(),
   });
 });
 
@@ -52,7 +54,12 @@ router.get("/tv/:id/season/:season", async (req, res) => {
   res.json(await tmdb(`/tv/${req.params.id}/season/${req.params.season}`));
 });
 
-const scrape = createStreamSearch({ start: startScrape });
+// Every custom provider runs alongside the p-stream sources; the search is cached
+// and shared while it collects alternatives.
+const scrape = createStreamSearch({
+  start: (type, tmdbId, season, episode) =>
+    startScrape(type, tmdbId, season, episode, [...PROVIDERS, ...pstreamTasks(type)]),
+});
 
 function searchOptions(req) {
   return {
@@ -85,6 +92,8 @@ const BLOCKED_HEADERS = new Set(["host", "content-length", "connection", "range"
 const PASS_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges"];
 const MAX_CHUNK = 8 * 1024 * 1024;
 
+// A stream's `headers` are sent on every upstream request; a null value removes a
+// default header instead (some CDNs reject any Referer at all).
 function parseHeaders(raw) {
   if (!raw) return {};
   try {
@@ -99,6 +108,7 @@ function parseHeaders(raw) {
   }
 }
 
+// Proxy endpoint — solves CORS for HLS streams
 router.get("/proxy", async (req, res) => {
   const url = req.query.url;
   if (!url) return res.status(400).json({ error: "url required" });
@@ -108,6 +118,8 @@ router.get("/proxy", async (req, res) => {
 
   try {
     const headers = upstreamHeaders(url, parseHeaders(req.query.headers));
+    // Bun's fetch buffers bodies without backpressure, so an open-ended range on a
+    // multi-GB mp4 would pull the whole file into RAM — serve it in bounded chunks
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     if (range) {
       const start = Number(range[1]);
@@ -117,12 +129,13 @@ router.get("/proxy", async (req, res) => {
       headers.Range = req.headers.range;
     }
 
-    const r = await fetch(url, { headers, signal: ac.signal });
+    const r = await fetchUpstream(url, { headers, signal: ac.signal });
     if (!r.ok) return res.status(r.status).end();
 
     const ct = r.headers.get("content-type") || "";
     res.setHeader("Access-Control-Allow-Origin", "*");
 
+    // many hosts serve playlists without .m3u8 or an mpegurl type, so sniff the first bytes
     const reader = r.body?.getReader();
     const first = reader ? await reader.read() : { done: true };
     const head = first.value ? new TextDecoder().decode(first.value.subarray(0, 16)) : "";
@@ -134,6 +147,8 @@ router.get("/proxy", async (req, res) => {
       let text = new TextDecoder().decode(Buffer.concat(chunks));
       const hostToken = new URL(url).searchParams.get("token");
       const hq = req.query.headers ? `&headers=${encodeURIComponent(req.query.headers)}` : "";
+      // absolute URLs: the player may run on another origin (e.g. the desktop app) and
+      // media children must still come back through this proxy
       const proto = (req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
       const host = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
       const proxyBase = host ? `${proto}://${host}` : "";
@@ -153,7 +168,19 @@ router.get("/proxy", async (req, res) => {
     }
     if (!ct) res.setHeader("Content-Type", "application/octet-stream");
     if (first.done) return res.end();
-    res.write(first.value);
+
+    let chunk = first.value;
+    if (r.status === 200 && isImage(chunk)) {
+      // drop a decoy image in front of a TS segment; real images pass through whole
+      const { at, buf } = await findTs(reader, chunk);
+      chunk = buf;
+      if (at >= 0) {
+        chunk = buf.subarray(at);
+        res.removeHeader("content-length");
+        res.setHeader("Content-Type", "video/mp2t");
+      }
+    }
+    res.write(chunk);
     const rest = new ReadableStream({
       async pull(ctrl) {
         const c = await reader.read();

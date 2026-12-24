@@ -24,9 +24,15 @@ const JS_BUILTINS = new Set([
   "AbortController", "AbortSignal", "Intl",
 ]);
 
-const scriptCache = new Map();
-let _siteConfig = null;
-let _configExpiry = 0;
+// how long to keep waiting for the other mirrors once one has answered, and the latest
+// point (from the start) at which whatever we have is still inside the provider timeout
+const MIRROR_GRACE = 2000;
+const DEADLINE = 14000;
+const CONFIG_TTL = 3600_000;
+
+const assetCache = new Map();
+let siteConfig = null;
+let configExpiry = 0;
 
 function extractCookies(resp) {
   return (resp.headers.getSetCookie?.() || [])
@@ -52,21 +58,32 @@ async function fetchWithCookies(url, opts = {}, cookies) {
   return fetch(url.startsWith("/") ? BASE + url : url, { ...opts, headers: h });
 }
 
-async function fetchScript(path, cookies) {
-  const url = path.startsWith("http") ? path : BASE + path;
-  const key = url;
-  if (!scriptCache.has(key)) {
-    scriptCache.set(
-      key,
-      fetchWithCookies(url, {}, cookies).then((r) => r.text()),
-    );
+// static files (chunks, challenge scripts, wasm), shared by every solve until the config expires
+function fetchAsset(path, cookies, as = "text") {
+  const url = new URL(path, BASE).href;
+  let asset = assetCache.get(url);
+  if (!asset) {
+    asset = fetchWithCookies(url, {}, cookies).then((r) => {
+      if (!r.ok) throw new Error(`asset ${r.status} ${url}`);
+      return r[as]();
+    });
+    asset.catch(() => assetCache.delete(url));
+    assetCache.set(url, asset);
   }
-  return scriptCache.get(key);
+  return asset;
+}
+
+function getConfig() {
+  if (!siteConfig || Date.now() > configExpiry) {
+    assetCache.clear();
+    configExpiry = Date.now() + CONFIG_TTL;
+    siteConfig = discoverConfig();
+    siteConfig.catch(() => (siteConfig = null));
+  }
+  return siteConfig;
 }
 
 async function discoverConfig() {
-  if (_siteConfig && Date.now() < _configExpiry) return _siteConfig;
-
   const resp = await fetchWithCookies(BASE + "/embed/movie/0");
   const html = await resp.text();
 
@@ -77,7 +94,7 @@ async function discoverConfig() {
   let streamUrlActionId = null;
   let streamPath = null;
 
-  const codes = await Promise.all(chunkUrls.map((c) => fetchScript(c)));
+  const codes = await Promise.all(chunkUrls.map((c) => fetchAsset(c)));
   for (const code of codes) {
     if (!assetConfig) {
       const m = code.match(/assets:\{client:"([^"]+)",worker:"([^"]+)",wasm:"([^"]+)"\}/);
@@ -105,10 +122,7 @@ async function discoverConfig() {
   if (!assetConfig) throw new Error("could not discover asset config");
   if (!providerListActionId || !streamPath) throw new Error("could not discover stream endpoints");
 
-  _siteConfig = { assets: assetConfig, providerListActionId, streamUrlActionId, streamPath };
-  _configExpiry = Date.now() + 3600_000;
-  scriptCache.clear();
-  return _siteConfig;
+  return { assets: assetConfig, providerListActionId, streamUrlActionId, streamPath, mirrors: null };
 }
 
 function encodeQuery(type, tmdbId, season, episode) {
@@ -213,6 +227,12 @@ function makeSandboxWorker(url, blobStore, parentFetch, cookies) {
     const h = new Headers(opts.headers);
     if (!h.has("User-Agent")) h.set("User-Agent", UA);
     if (cookies && !h.has("Cookie")) h.set("Cookie", cookies);
+    // the PoW wasm is immutable and slow to serve; every solve would otherwise refetch it
+    if (new URL(u).pathname.endsWith(".wasm")) {
+      return fetchAsset(u, cookies, "arrayBuffer").then(
+        (bytes) => new Response(bytes, { headers: { "Content-Type": "application/wasm" } }),
+      );
+    }
     return fetch(u, { ...opts, headers: h });
   };
 
@@ -226,7 +246,7 @@ function makeSandboxWorker(url, blobStore, parentFetch, cookies) {
   } else if (scriptUrl.startsWith("blob:")) {
     codePromise = Promise.reject(new Error("blob URL not in store"));
   } else {
-    codePromise = fetchScript(scriptUrl, cookies);
+    codePromise = fetchAsset(scriptUrl, cookies);
   }
 
   const readyPromise = codePromise.then(async (code) => {
@@ -409,7 +429,7 @@ function buildContext(embedPath, searchStr, encoded, rToken, pToken, cookies) {
       if (src) {
         loadedScripts.set(src, child);
         const url = src.startsWith("/") ? BASE + src : src;
-        fetchScript(url, cookies)
+        fetchAsset(url, cookies)
           .then((code) => {
             try { runCode(code); } catch (e) {
               console.error("[cinesrc eval]", src, e.message);
@@ -489,12 +509,11 @@ async function solveChallenge(config, encoded, rToken, pToken, embedPath, search
   );
 
   const [donutCode, clientCode] = await Promise.all([
-    fetchScript("/donut.js", cookies),
-    fetchScript(config.assets.client, cookies),
+    fetchAsset("/donut.js", cookies),
+    fetchAsset(config.assets.client, cookies),
   ]);
 
   runCode(donutCode);
-  await new Promise((r) => setTimeout(r, 300));
 
   runCode(`
     window.__csApi = null;
@@ -505,34 +524,14 @@ async function solveChallenge(config, encoded, rToken, pToken, embedPath, search
 
   runCode(clientCode);
 
-  await new Promise((r) => setTimeout(r, 500));
-
-  let challengeApi = vmCtx.__csApi;
-
-  if (!challengeApi?.gc) {
-    for (let i = 0; i < 30; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      challengeApi = vmCtx.__csApi;
-      if (challengeApi?.gc) break;
-      for (const key of Object.getOwnPropertyNames(vmCtx)) {
-        try {
-          const v = vmCtx[key];
-          if (v && typeof v === "object" && typeof v.gc === "function" && typeof v.dr === "function") {
-            challengeApi = v;
-            break;
-          }
-        } catch {}
-      }
-      if (challengeApi?.gc) break;
-    }
+  // both challenge APIs register themselves asynchronously
+  const giveUp = Date.now() + 5000;
+  while (!(vmCtx.__csApi?.gc && vmCtx.__ss2_challenge?.gc)) {
+    if (Date.now() > giveUp) throw new Error("challenge API not captured");
+    await Bun.sleep(20);
   }
-
-  if (!challengeApi?.gc) {
-    throw new Error("challenge API not captured");
-  }
-
+  const challengeApi = vmCtx.__csApi;
   const ss2 = vmCtx.__ss2_challenge;
-  if (!ss2?.gc) throw new Error("stage2 challenge not available");
 
   const [tok1, tok2] = await Promise.all([challengeApi.gc(), ss2.gc()]);
 
@@ -544,24 +543,36 @@ async function solveChallenge(config, encoded, rToken, pToken, embedPath, search
   };
 }
 
+// the server list is the same for every title, so it's fetched once per config
+async function getMirrors(config, fullPath, cookies) {
+  if (!config.mirrors) {
+    const list = await callAction(config.providerListActionId, [], fullPath, {}, cookies);
+    if (!Array.isArray(list) || !list.length) throw new Error("no server list");
+    // top-ranked servers, each one a separate mirror (Solara keeps the third slot)
+    config.mirrors = selectCinesrcProviders(list);
+  }
+  return config.mirrors;
+}
+
 export async function cinesrcExtract(type, tmdbId, season, episode, onStreams) {
   try {
-    const config = await discoverConfig();
+    const started = Date.now();
     const isTV = type !== "movie";
     const encoded = encodeQuery(type, tmdbId, season, episode);
     const embedPath = isTV ? `/embed/tv/${tmdbId}` : `/embed/movie/${tmdbId}`;
     const searchStr = isTV ? `?s=${season}&e=${episode}` : "";
     const fullPath = embedPath + searchStr;
 
-    const boot = await callBootstrap(encoded);
-    const providers = await callAction(config.providerListActionId, [], fullPath, {}, boot._cookies);
-    if (!Array.isArray(providers) || !providers.length) return [];
+    // bootstrap doesn't depend on the site config, so a cold start runs both at once
+    const [config, boot] = await Promise.all([getConfig(), callBootstrap(encoded)]);
+    // warm the challenge assets while the server list loads; a failure resurfaces in the solve
+    for (const path of ["/donut.js", config.assets.client, config.assets.worker]) {
+      fetchAsset(path).catch(() => {});
+    }
+    fetchAsset(config.assets.wasm, undefined, "arrayBuffer").catch(() => {});
+    const mirrors = await getMirrors(config, fullPath, boot._cookies);
 
-    const top = selectCinesrcProviders(providers);
-
-    // each server needs its own challenge solve (~2s); run them side by side so the
-    // provider answers inside the scrape's grace window
-    const perServer = await Promise.all(top.map(async (prov, i) => {
+    const fromMirror = async (prov, i) => {
       const results = [];
       try {
         // challenge tokens are single-use, so every attempt needs a fresh bootstrap + solve
@@ -619,11 +630,31 @@ export async function cinesrcExtract(type, tmdbId, season, episode, onStreams) {
       } catch (e) {
         console.log(`[cinesrc] ${prov.id}:`, e.message);
       }
-      if (results.length && onStreams) await onStreams(results);
       return results;
-    }));
+    };
 
-    return perServer.flat();
+    // a solve plus the server's own lookup takes several seconds and the site sometimes
+    // stalls one of them, so don't let a slow mirror cost us the ones that answered
+    const perMirror = mirrors.map(() => []);
+    await new Promise((resolve) => {
+      let grace;
+      const cap = setTimeout(resolve, DEADLINE - (Date.now() - started));
+      const done = () => {
+        clearTimeout(cap);
+        clearTimeout(grace);
+        resolve();
+      };
+      Promise.all(mirrors.map(async (prov, i) => {
+        perMirror[i] = await fromMirror(prov, i);
+        if (perMirror[i].length) {
+          // hand each mirror's streams over as soon as it answers so playback can start
+          if (onStreams) onStreams(perMirror[i]).catch(() => {});
+          grace ??= setTimeout(done, MIRROR_GRACE);
+        }
+      })).then(done);
+    });
+
+    return perMirror.flat();
   } catch (e) {
     console.log("[cinesrc] error:", e.stack || e.message);
     return [];
