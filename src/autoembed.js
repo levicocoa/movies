@@ -1,3 +1,5 @@
+import { createWasmLoader } from "./wasm-cache.js";
+
 // AutoEmbed (autoembed.me). Its player iframes a "vaplayer" page on a rotating host
 // (va_src.php hands out the current URL with a ?va= gate token). That page embeds a
 // single-use, IP-bound apiToken; the stream-data API answers with stream_urls encrypted by a
@@ -8,23 +10,7 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const PLAYER = "https://player.autoembed.me";
 
-const wasmCache = new Map(); // wasm_url or inline-hash -> Promise<WebAssembly.Module>
-
-function decryptModule(va) {
-  const key = va.wasm_url || va.w || va.wasm?.slice(0, 64);
-  if (!key) throw new Error("no decrypt module");
-  if (!wasmCache.has(key)) {
-    const p = va.wasm_url
-      ? fetch(va.wasm_url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(6000) }).then((r) => {
-          if (!r.ok) throw new Error("wasm " + r.status);
-          return r.arrayBuffer().then((b) => WebAssembly.compile(b));
-        })
-      : WebAssembly.compile(Buffer.from(va.wasm, "base64"));
-    p.catch(() => wasmCache.delete(key));
-    wasmCache.set(key, p);
-  }
-  return wasmCache.get(key);
-}
+const decryptModule = createWasmLoader({ headers: { "User-Agent": UA } });
 
 async function decryptStreamUrls(va, b64) {
   const inst = await WebAssembly.instantiate(await decryptModule(va), {});

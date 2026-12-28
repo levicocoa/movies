@@ -3,8 +3,7 @@ import { vixsrcExtract } from "./vixsrc.js";
 import { vidzeeExtract } from "./vidzee.js";
 import { vidrockExtract } from "./vidrock.js";
 import { twoembedExtract } from "./twoembed.js";
-import { vidfastExtract } from "./vidfast.js";
-import { vidupExtract } from "./vidup.js";
+import { createWasmLoader } from "./wasm-cache.js";
 import { vidnestExtract } from "./vidnest.js";
 import { vidlinkExtract } from "./vidlink.js";
 import { vidprimeExtract } from "./vidprime.js";
@@ -17,32 +16,6 @@ import { createScrapeJob } from "./scrape-job.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-const wasmCache = new Map();
-
-async function getWasmModule(vs) {
-  if (vs.wasm_url) {
-    const key = `u:${vs.w ?? vs.wasm_url}`;
-    if (!wasmCache.has(key)) {
-      wasmCache.set(
-        key,
-        fetch(vs.wasm_url, { credentials: "omit" })
-          .then((r) => r.arrayBuffer())
-          .then((b) => WebAssembly.compile(b)),
-      );
-    }
-    return wasmCache.get(key);
-  }
-  if (vs.wasm) {
-    const key = `b:${vs.w ?? Math.random()}`;
-    if (!wasmCache.has(key)) {
-      const bin = Buffer.from(vs.wasm, "base64");
-      wasmCache.set(key, WebAssembly.compile(bin));
-    }
-    return wasmCache.get(key);
-  }
-  return null;
-}
 
 async function decryptStreamUrls(encB64, vs) {
   const mod = await getWasmModule(vs);
@@ -173,10 +146,9 @@ async function vidsrcExtract(type, tmdbId, season, episode) {
 
 // a single slow provider must not hold up the response
 const PROVIDER_TIMEOUT = 15000;
+const getWasmModule = createWasmLoader({ credentials: "omit", timeout: PROVIDER_TIMEOUT });
 // once something is found, wait this much longer for the rest
 const GRACE_AFTER_FIRST = 6000;
-// VidFast/VidUp boot a ~150MB sandbox before they can answer
-const VIDFAST_TIMEOUT = 18000;
 // backstop for the whole scrape (every provider already has its own timeout)
 const HARD_DEADLINE = 30000;
 const CHECK_TIMEOUT = 6000;
@@ -213,14 +185,6 @@ const PROVIDERS = [
   { id: "hexa", name: "Hexa", extract: hexaExtract },
   { id: "vidprime", name: "VidPrime", extract: vidprimeExtract },
   { id: "xpass", name: "XPass", extract: xpassExtract },
-  // vidfast/vidup are one backend behind two domains, each needing a
-  // ~150MB sandbox — try them one at a time so a rate limit on one isn't fatal
-  {
-    id: "vidfast",
-    name: "VidFast",
-    extract: firstNonEmpty(vidfastExtract, vidupExtract),
-    timeout: VIDFAST_TIMEOUT,
-  },
   // MovieBox mp4s, mostly HEVC (labelled), so they sit late in the fallback order
   { id: "vidlink", name: "VidLink", extract: vidlinkExtract },
 ];
@@ -260,7 +224,6 @@ function qualityRank(s) {
 const SERVER_PREFERENCE = [
   /^vidnest\s*beta\b/i,
   /^cinesrc\s*(light|nebula)\b/i,
-  /^vidfast\b/i,
   /^videasy\b/i,
 ];
 

@@ -20,7 +20,7 @@ test("highest real quality is ranked first, preferred servers break ties", () =>
     /const qb = qualityRank\(b\) - qualityRank\(a\);\s*if \(qb\) return qb;\s*const p = serverPreference\(a\) - serverPreference\(b\);/,
   );
   const pref = providers.slice(providers.indexOf("const SERVER_PREFERENCE"), providers.indexOf("function sortByQuality"));
-  const markers = ["/^vidnest\\s*beta\\b/i", "/^cinesrc\\s*(light|nebula)\\b/i", "/^vidfast\\b/i", "/^videasy\\b/i"];
+  const markers = ["/^vidnest\\s*beta\\b/i", "/^cinesrc\\s*(light|nebula)\\b/i", "/^videasy\\b/i"];
   let last = -1;
   for (const marker of markers) {
     const at = pref.indexOf(marker);

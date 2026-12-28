@@ -5,12 +5,13 @@ import { readFileSync, existsSync } from "node:fs";
 // Static checks for the upstream merge: no imports needed, so this runs anywhere.
 const src = (name) => readFileSync(new URL("../src/" + name, import.meta.url), "utf8");
 
-test("all upstream providers are wired up, including Videasy and VidZen", () => {
+test("remaining providers are wired up, including Videasy and VidZen", () => {
   const providers = src("providers.js");
   const ids = [...providers.matchAll(/\bid:\s*"([^"]+)"/g)].map((m) => m[1]);
-  for (const id of ["vidsrc", "videasy", "vidzen", "cinesrc", "vixsrc", "vidzee", "vidrock", "twoembed", "vidnest", "hexa", "vidprime", "xpass", "vidfast", "vidlink"]) {
+  for (const id of ["vidsrc", "videasy", "vidzen", "cinesrc", "vixsrc", "vidzee", "vidrock", "twoembed", "vidnest", "hexa", "vidprime", "xpass", "vidlink"]) {
     assert.ok(ids.includes(id), `missing provider ${id}`);
   }
+  assert.ok(!ids.includes("vidfast") && !ids.includes("vidup"));
   assert.ok(!ids.includes("vidspark"), "VidSpark was dropped upstream");
   assert.ok(existsSync(new URL("../src/videasy.js", import.meta.url)));
   assert.ok(existsSync(new URL("../src/vidzen.js", import.meta.url)));
