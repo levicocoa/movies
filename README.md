@@ -54,7 +54,15 @@ search has timed out cannot change its final response or cached result.
 
 Streams are ranked highest advertised quality first (2160p → 1440p → 1080p → …).
 
-### TMDB
+### Kip audience
+
+- GET /api/popular returns the owner's starting request snapshot plus new qualified plays for the Kip chart.
+- POST /api/audience accepts bounded cumulative playback heartbeats. A session qualifies once after at least 60 seconds; retries and sequence replays do not add plays.
+- GET /api/audience?days=7 requires AUDIENCE_ADMIN_TOKEN (Bearer header, at least 24 characters). It separates estimated unique browsers, playback sessions, hours and currently playing browsers. Supported periods: 1, 7 and 30 days.
+
+Set AUDIENCE_DATA_FILE to a file on a persistent volume. The default is data/audience.json. Use one process per file. For a local analytics-only preview, run node src/audience-server.js; this binds 127.0.0.1:5176, uses data/audience-local.json and never loads the streaming providers. Local-only owner access is explicitly enabled there, never by the production app. The forkimi frontend's development proxy and /audience.html panel connect to this preview. Neither historical request counts nor anonymous browser identifiers can establish the number of individual people.
+
+### TMDB endpoints
 
 - `GET /api/search/:type?query=` — search (movie, tv, multi)
 - `GET /api/trending/:type/:window` — trending (all/movie/tv, day/week)
